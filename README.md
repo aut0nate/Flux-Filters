@@ -63,6 +63,8 @@ DEDUPE_INTERVAL_MINUTES=30
 DEDUPE_WINDOW_DAYS=7
 DEDUPE_AUDIT_PATH=/data/dedupe-audit.jsonl
 DEDUPE_CONFIG_PATH=/data/dedupe-config.json
+DEDUPE_NOTIFICATION_STATE_PATH=/data/dedupe-notification-state.json
+DEDUPE_NOTIFICATION_MEMORY_DAYS=30
 DEDUPE_SIMILAR_TITLE_THRESHOLD=0.82
 DEDUPE_LLM_ENABLED=false
 DEDUPE_LLM_CANDIDATE_MIN_SCORE=0.35
@@ -95,6 +97,8 @@ Environment notes:
 - `DEDUPE_WINDOW_DAYS` - how far back read and unread entries are compared. The intended value is `7`.
 - `DEDUPE_AUDIT_PATH` - where Flux Filters stores the JSONL audit log of marked-read duplicate groups.
 - `DEDUPE_CONFIG_PATH` - optional JSON file for overriding dedupe scoring words and thresholds without editing code.
+- `DEDUPE_NOTIFICATION_STATE_PATH` - where Flux Filters stores URL and title fingerprints that have already appeared in dedupe notifications.
+- `DEDUPE_NOTIFICATION_MEMORY_DAYS` - how long dedupe notifications remember previously alerted URLs and titles. The default is `30`.
 - `DEDUPE_SIMILAR_TITLE_THRESHOLD` - deterministic similar-title score required before an article is marked read.
 - `DEDUPE_LLM_ENABLED` - set to `true` to let OpenRouter review borderline similar-title candidates.
 - `DEDUPE_LLM_CANDIDATE_MIN_SCORE` - minimum local score before a pair is sent to OpenRouter.
@@ -231,6 +235,8 @@ For most Docker-based deployments:
    DEDUPE_WINDOW_DAYS=7
    DEDUPE_AUDIT_PATH=/data/dedupe-audit.jsonl
    DEDUPE_CONFIG_PATH=/data/dedupe-config.json
+   DEDUPE_NOTIFICATION_STATE_PATH=/data/dedupe-notification-state.json
+   DEDUPE_NOTIFICATION_MEMORY_DAYS=30
    DEDUPE_LLM_ENABLED=false
    DEDUPE_NTFY_NOTIFICATION_ENABLED=true
    DEDUPE_WEBHOOK_ENABLED=true

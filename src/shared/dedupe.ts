@@ -64,6 +64,8 @@ const DEFAULT_WINDOW_DAYS = 7;
 const DEFAULT_SIMILAR_TITLE_THRESHOLD = 0.82;
 const DEFAULT_ENTITY_ANCHORED_THRESHOLD = 0.22;
 const TRACKING_PARAMS = new Set([
+  "at_campaign",
+  "at_medium",
   "fbclid",
   "gclid",
   "igshid",

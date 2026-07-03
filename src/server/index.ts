@@ -19,6 +19,10 @@ import {
   type DedupeLlmSummary,
   type DedupePreview
 } from "../shared/dedupe.js";
+import {
+  collectDedupeNotificationFingerprints,
+  filterDedupeRunForNotification
+} from "../shared/dedupeNotifications.js";
 import type {
   MinifluxEntriesResponse,
   MinifluxEntry,
@@ -41,6 +45,9 @@ const dedupeAuditPath =
   process.env.DEDUPE_AUDIT_PATH || path.resolve(process.cwd(), "data/dedupe-audit.jsonl");
 const dedupeConfigPath =
   process.env.DEDUPE_CONFIG_PATH || path.resolve(process.cwd(), "data/dedupe-config.json");
+const dedupeNotificationStatePath =
+  process.env.DEDUPE_NOTIFICATION_STATE_PATH ||
+  path.resolve(process.cwd(), "data/dedupe-notification-state.json");
 const failedFeedsStatePath =
   process.env.FAILED_FEEDS_STATE_PATH ||
   path.resolve(process.cwd(), "data/failed-feeds-notification-state.json");
@@ -134,6 +141,11 @@ interface DedupeWebhookConfig {
 interface DedupeNotificationConfig {
   enabled: boolean;
   ntfy: NtfyConfig | null;
+}
+
+interface DedupeNotificationFingerprintState {
+  updatedAt: string;
+  fingerprints: Record<string, string>;
 }
 
 interface FailedFeedNotificationState {
@@ -976,6 +988,91 @@ async function publishNtfyNotification(
   }
 }
 
+function getDedupeNotificationMemoryDays(): number {
+  return getPositiveIntegerEnv("DEDUPE_NOTIFICATION_MEMORY_DAYS", 30, 1, 365);
+}
+
+async function readDedupeNotificationFingerprintState(): Promise<DedupeNotificationFingerprintState | null> {
+  try {
+    return JSON.parse(
+      await fs.readFile(dedupeNotificationStatePath, "utf8")
+    ) as DedupeNotificationFingerprintState;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+
+    throw error;
+  }
+}
+
+function pruneDedupeNotificationFingerprints(
+  fingerprints: Record<string, string>,
+  memoryDays: number
+): Record<string, string> {
+  const cutoff = Date.now() - memoryDays * 24 * 60 * 60 * 1000;
+
+  return Object.fromEntries(
+    Object.entries(fingerprints).filter(([, notifiedAt]) => {
+      const notifiedAtMs = Date.parse(notifiedAt);
+      return Number.isFinite(notifiedAtMs) && notifiedAtMs >= cutoff;
+    })
+  );
+}
+
+async function getPreviouslyNotifiedDedupeFingerprints(
+  memoryDays: number,
+  currentRunId: string
+): Promise<Set<string>> {
+  const state = await readDedupeNotificationFingerprintState();
+  const seenFingerprints = new Set(
+    Object.keys(pruneDedupeNotificationFingerprints(state?.fingerprints ?? {}, memoryDays))
+  );
+  const auditRuns = await readDedupeAuditRuns(memoryDays);
+
+  for (const auditRun of auditRuns) {
+    if (auditRun.id === currentRunId) {
+      continue;
+    }
+
+    for (const fingerprint of collectDedupeNotificationFingerprints(auditRun)) {
+      seenFingerprints.add(fingerprint);
+    }
+  }
+
+  return seenFingerprints;
+}
+
+async function rememberDedupeNotificationFingerprints(
+  run: DedupeAuditRun,
+  memoryDays: number
+): Promise<void> {
+  const state = await readDedupeNotificationFingerprintState();
+  const nextFingerprints = pruneDedupeNotificationFingerprints(
+    state?.fingerprints ?? {},
+    memoryDays
+  );
+  const notifiedAt = new Date().toISOString();
+
+  for (const fingerprint of collectDedupeNotificationFingerprints(run)) {
+    nextFingerprints[fingerprint] = notifiedAt;
+  }
+
+  await fs.mkdir(path.dirname(dedupeNotificationStatePath), { recursive: true });
+  await fs.writeFile(
+    dedupeNotificationStatePath,
+    JSON.stringify(
+      {
+        updatedAt: notifiedAt,
+        fingerprints: nextFingerprints
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+}
+
 async function notifyFilteredEntries(
   run: DedupeAuditRun,
   notificationConfig: DedupeNotificationConfig
@@ -990,15 +1087,25 @@ async function notifyFilteredEntries(
   }
 
   try {
+    const memoryDays = getDedupeNotificationMemoryDays();
+    const seenFingerprints = await getPreviouslyNotifiedDedupeFingerprints(memoryDays, run.id);
+    const notificationRun = filterDedupeRunForNotification(run, seenFingerprints);
+
+    if (notificationRun.markedReadCount === 0) {
+      console.log("Dedupe ntfy notification skipped because all filtered articles were already notified.");
+      return;
+    }
+
     await publishNtfyNotification(notificationConfig.ntfy, {
       title:
-        run.markedReadCount === 1
+        notificationRun.markedReadCount === 1
           ? "Flux Filters filtered 1 article"
-          : `Flux Filters filtered ${run.markedReadCount} articles`,
-      priority: run.markedReadCount >= 5 ? "high" : "default",
+          : `Flux Filters filtered ${notificationRun.markedReadCount} articles`,
+      priority: notificationRun.markedReadCount >= 5 ? "high" : "default",
       tags: "wastebasket,rss",
-      body: formatFilteredEntriesMessage(run)
+      body: formatFilteredEntriesMessage(notificationRun)
     });
+    await rememberDedupeNotificationFingerprints(notificationRun, memoryDays);
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Dedupe ntfy notification failed.");
   }
