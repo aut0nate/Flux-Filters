@@ -1,8 +1,6 @@
 import type {
   DedupeAuditRun,
   DedupeEntrySummary,
-  DedupeGroup,
-  DedupeLlmSummary,
   DedupePreview
 } from "../../shared/dedupe";
 import BackButton from "./BackButton";
@@ -21,13 +19,6 @@ interface DedupeReviewProps {
   onApply: () => Promise<void>;
   onRestoreEntries: (entryIds: number[]) => Promise<void>;
 }
-
-const STAGE_LABELS: Record<DedupeGroup["stage"], string> = {
-  url: "URL",
-  title: "Title",
-  "similar-title": "Similar Title",
-  "semantic-title": "Semantic Title"
-};
 
 function formatStatus(value: DedupeEntrySummary["status"] | undefined): string {
   if (!value) {
@@ -71,7 +62,7 @@ export default function DedupeReview({
           <h2>Filtered Articles</h2>
           <p>
             Flux Filters checks read and unread articles from the last 7 days, keeps the oldest
-            article in each group, and marks newer unread high-confidence duplicates as read.
+            article with the same normalised URL or title, and marks newer unread duplicates as read.
           </p>
         </div>
         <div className="panel-heading__actions">
@@ -113,24 +104,17 @@ export default function DedupeReview({
               <span>{markReadCount}</span>
               <p>Will Be Marked Read</p>
             </div>
-            {preview.llm ? (
-              <div>
-                <span>{preview.llm.checkedPairs}</span>
-                <p>{formatLlmSummary(preview.llm)}</p>
-              </div>
-            ) : null}
           </div>
 
           {preview.groups.length === 0 ? (
-            <div className="empty-state">No High-Confidence Filter Candidates Found.</div>
+            <div className="empty-state">No Exact URL or Title Matches Found.</div>
           ) : (
             <div className="dedupe-groups">
               {preview.groups.map((group) => (
                 <article className="dedupe-group" key={group.id}>
                   <div className="dedupe-group__header">
-                    <span className="pill">{STAGE_LABELS[group.stage]}</span>
+                    <span className="pill">{formatStageLabel(group.stage)}</span>
                     <span className="subtle">{group.reason}</span>
-                    <span className="subtle">Score {Math.round(group.score * 100)}%</span>
                   </div>
 
                   <div className="dedupe-entry dedupe-entry--keeper">
@@ -175,7 +159,6 @@ export default function DedupeReview({
                     <p>
                       {run.mode === "automatic" ? "Automatic run" : "Manual run"} |{" "}
                       {run.markedReadCount} Marked Read | {run.totalCheckedEntries ?? run.totalUnreadEntries} Recent Checked
-                      {run.llm ? ` | ${formatLlmSummary(run.llm)}` : ""}
                     </p>
                   </div>
                   <button
@@ -191,9 +174,8 @@ export default function DedupeReview({
                 {run.groups.map((group) => (
                   <div className="dedupe-group dedupe-group--nested" key={`${run.id}-${group.id}`}>
                     <div className="dedupe-group__header">
-                      <span className="pill">{STAGE_LABELS[group.stage]}</span>
+                      <span className="pill">{formatStageLabel(group.stage)}</span>
                       <span className="subtle">{group.reason}</span>
-                      <span className="subtle">Score {Math.round(group.score * 100)}%</span>
                     </div>
 
                     <div className="dedupe-entry dedupe-entry--keeper">
@@ -241,16 +223,16 @@ function EntrySummary({ entry }: { entry: DedupeEntrySummary }) {
   );
 }
 
-function formatLlmSummary(summary: DedupeLlmSummary): string {
-  if (!summary.enabled) {
-    return "LLM Disabled";
+function formatStageLabel(stage: string): string {
+  if (stage === "url") {
+    return "URL";
   }
 
-  if (summary.error) {
-    return "LLM Error";
+  if (stage === "title") {
+    return "Title";
   }
 
-  return `LLM checked ${summary.checkedPairs} of ${summary.candidatePairs}, matched ${summary.matchedPairs}, rejected ${summary.rejectedPairs}, skipped ${summary.skippedPairs}`;
+  return "Legacy Match";
 }
 
 function formatDate(value: string): string {

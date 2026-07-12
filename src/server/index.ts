@@ -4,19 +4,10 @@ import express from "express";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { setImmediate as waitImmediate } from "node:timers/promises";
 
 import {
-  compareEntriesOldestFirst,
   createDedupePreview,
-  isDedupeEligibleEntry,
-  normaliseDedupeConfig,
-  scoreSimilarTitles,
-  summariseEntry,
   type DedupeAuditRun,
-  type DedupeConfig,
-  type DedupeGroup,
-  type DedupeLlmSummary,
   type DedupePreview
 } from "../shared/dedupe.js";
 import type {
@@ -39,15 +30,11 @@ const port = Number(process.env.PORT || 3000);
 const clientDist = path.resolve(process.cwd(), "dist/client");
 const dedupeAuditPath =
   process.env.DEDUPE_AUDIT_PATH || path.resolve(process.cwd(), "data/dedupe-audit.jsonl");
-const dedupeConfigPath =
-  process.env.DEDUPE_CONFIG_PATH || path.resolve(process.cwd(), "data/dedupe-config.json");
 const failedFeedsStatePath =
   process.env.FAILED_FEEDS_STATE_PATH ||
   path.resolve(process.cwd(), "data/failed-feeds-notification-state.json");
 const minifluxRequestTimeoutMs =
   getPositiveIntegerEnv("MINIFLUX_REQUEST_TIMEOUT_SECONDS", 15, 1, 120) * 1000;
-const openRouterRequestTimeoutMs =
-  getPositiveIntegerEnv("OPENROUTER_REQUEST_TIMEOUT_SECONDS", 10, 1, 120) * 1000;
 
 interface RawBodyRequest extends express.Request {
   rawBody?: Buffer;
@@ -80,33 +67,7 @@ interface DedupeJobConfig {
   enabled: boolean;
   intervalMinutes: number;
   windowDays: number;
-  includeSemantic: boolean;
   session: SessionPayload | null;
-}
-
-interface DedupeRuntimeConfig extends DedupeConfig {
-  llmCandidateMinScore: number;
-  llmAutoMatchConfidence: number;
-  llmMaxPairs: number;
-}
-
-interface OpenRouterConfig {
-  enabled: boolean;
-  apiKey: string;
-  baseUrl: string;
-  model: string;
-}
-
-interface SemanticTitleDecision {
-  sameStory: boolean;
-  confidence: number;
-  reason: string;
-}
-
-interface SemanticTitleCandidate {
-  keeper: MinifluxEntry;
-  duplicate: MinifluxEntry;
-  localScore: number;
 }
 
 interface NtfyConfig {
@@ -128,12 +89,6 @@ interface DedupeWebhookConfig {
   secret: string;
   session: SessionPayload | null;
   windowDays: number;
-  includeSemantic: boolean;
-}
-
-interface DedupeNotificationConfig {
-  enabled: boolean;
-  ntfy: NtfyConfig | null;
 }
 
 interface FailedFeedNotificationState {
@@ -338,16 +293,6 @@ function getPositiveIntegerEnv(name: string, fallback: number, minimum: number, 
   return Math.min(Math.max(parsed, minimum), maximum);
 }
 
-function getNumberEnv(name: string, fallback: number, minimum: number, maximum: number): number {
-  const parsed = Number(process.env[name] ?? fallback);
-
-  if (!Number.isFinite(parsed)) {
-    return fallback;
-  }
-
-  return Math.min(Math.max(parsed, minimum), maximum);
-}
-
 function getDailyScheduleTimeEnv(name: string, fallback: string): DailyScheduleTime {
   const rawValue = process.env[name]?.trim() || fallback;
   const schedule = parseDailyScheduleTime(rawValue);
@@ -361,79 +306,6 @@ function getDailyScheduleTimeEnv(name: string, fallback: string): DailyScheduleT
 
 function getTimeZoneEnv(name: string, fallback: string): string {
   return assertValidTimeZone(process.env[name]?.trim() || fallback);
-}
-
-async function loadDedupeConfig(): Promise<DedupeRuntimeConfig> {
-  let fileConfig: Partial<DedupeRuntimeConfig> = {};
-
-  try {
-    fileConfig = JSON.parse(await fs.readFile(dedupeConfigPath, "utf8")) as Partial<DedupeRuntimeConfig>;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new Error("Unable to read dedupe config. Check that DEDUPE_CONFIG_PATH contains valid JSON.", {
-        cause: error
-      });
-    }
-  }
-
-  const deterministicConfig = normaliseDedupeConfig({
-    ...fileConfig,
-    similarTitleThreshold: getNumberEnv(
-      "DEDUPE_SIMILAR_TITLE_THRESHOLD",
-      fileConfig.similarTitleThreshold ?? 0.82,
-      0,
-      1
-    )
-  });
-
-  return {
-    ...deterministicConfig,
-    llmCandidateMinScore: getNumberEnv(
-      "DEDUPE_LLM_CANDIDATE_MIN_SCORE",
-      fileConfig.llmCandidateMinScore ?? 0.45,
-      0,
-      1
-    ),
-    llmAutoMatchConfidence: getNumberEnv(
-      "DEDUPE_LLM_AUTO_CONFIDENCE",
-      fileConfig.llmAutoMatchConfidence ?? 0.93,
-      0,
-      1
-    ),
-    llmMaxPairs: getPositiveIntegerEnv(
-      "DEDUPE_LLM_MAX_PAIRS",
-      fileConfig.llmMaxPairs ?? 30,
-      0,
-      250
-    )
-  };
-}
-
-function getOpenRouterConfig(): OpenRouterConfig | null {
-  if (process.env.DEDUPE_LLM_ENABLED !== "true") {
-    return null;
-  }
-
-  const apiKey = process.env.OPENROUTER_API_KEY?.trim() || "";
-
-  if (!apiKey) {
-    console.error("Dedupe LLM matching is enabled but OPENROUTER_API_KEY is missing.");
-    return null;
-  }
-
-  const baseUrl = process.env.OPENROUTER_BASE_URL?.trim() || "https://openrouter.ai/api/v1";
-  const url = new URL(baseUrl);
-
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new Error("Only http and https OpenRouter base URLs are supported.");
-  }
-
-  return {
-    enabled: true,
-    apiKey,
-    baseUrl: `${url.origin}${url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname}`,
-    model: process.env.OPENROUTER_MODEL?.trim() || "google/gemma-4-26b-a4b-it"
-  };
 }
 
 function getDedupeJobConfig(): DedupeJobConfig {
@@ -452,7 +324,6 @@ function getDedupeJobConfig(): DedupeJobConfig {
     enabled,
     intervalMinutes: getPositiveIntegerEnv("DEDUPE_INTERVAL_MINUTES", 30, 5, 1440),
     windowDays: getPositiveIntegerEnv("DEDUPE_WINDOW_DAYS", 7, 1, 30),
-    includeSemantic: process.env.DEDUPE_AUTOMATION_SEMANTIC_ENABLED === "true",
     session
   };
 }
@@ -507,15 +378,7 @@ function getDedupeWebhookConfig(): DedupeWebhookConfig {
     enabled: process.env.DEDUPE_WEBHOOK_ENABLED === "true",
     secret: process.env.MINIFLUX_WEBHOOK_SECRET?.trim() || "",
     session: getServerMinifluxSession(),
-    windowDays: getPositiveIntegerEnv("DEDUPE_WINDOW_DAYS", 7, 1, 30),
-    includeSemantic: process.env.DEDUPE_AUTOMATION_SEMANTIC_ENABLED === "true"
-  };
-}
-
-function getDedupeNotificationConfig(): DedupeNotificationConfig {
-  return {
-    enabled: process.env.DEDUPE_NTFY_NOTIFICATION_ENABLED === "true",
-    ntfy: getNtfyConfig()
+    windowDays: getPositiveIntegerEnv("DEDUPE_WINDOW_DAYS", 7, 1, 30)
   };
 }
 
@@ -529,8 +392,7 @@ function createAuditRun(mode: DedupeAuditRun["mode"], preview: DedupePreview): D
     totalCheckedEntries: preview.totalCheckedEntries,
     markedReadCount: preview.markReadEntryIds.length,
     markedReadEntryIds: preview.markReadEntryIds,
-    groups: preview.groups,
-    llm: preview.llm
+    groups: preview.groups
   };
 }
 
@@ -582,274 +444,17 @@ async function markEntriesStatus(
   });
 }
 
-async function createServerDedupePreview(
-  entries: MinifluxEntry[],
-  windowDays: number,
-  options: { includeSemantic?: boolean } = {}
-): Promise<DedupePreview> {
-  const dedupeConfig = await loadDedupeConfig();
-  const preview = createDedupePreview(entries, {
-    windowDays,
-    config: dedupeConfig
-  });
-  const openRouterConfig = getOpenRouterConfig();
-  const includeSemantic = options.includeSemantic ?? true;
-
-  if (!includeSemantic || !openRouterConfig || dedupeConfig.llmMaxPairs === 0) {
-    return {
-      ...preview,
-      llm: createLlmSummary({
-        enabled: includeSemantic && Boolean(openRouterConfig),
-        model: openRouterConfig?.model ?? null
-      })
-    };
-  }
-
-  try {
-    return await addSemanticTitleGroups(entries, preview, windowDays, dedupeConfig, openRouterConfig);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Dedupe LLM matching failed.";
-    console.error(message);
-    return {
-      ...preview,
-      llm: createLlmSummary({
-        enabled: true,
-        model: openRouterConfig.model,
-        error: message
-      })
-    };
-  }
-}
-
-async function addSemanticTitleGroups(
-  entries: MinifluxEntry[],
-  preview: DedupePreview,
-  windowDays: number,
-  dedupeConfig: DedupeRuntimeConfig,
-  openRouterConfig: OpenRouterConfig
-): Promise<DedupePreview> {
-  const consumedEntryIds = new Set(preview.markReadEntryIds);
-  const groups: DedupeGroup[] = [];
-  const candidates = await createSemanticTitleCandidates(entries, preview, windowDays, dedupeConfig);
-  const llmSummary = createLlmSummary({
-    enabled: true,
-    model: openRouterConfig.model,
-    candidatePairs: candidates.length
-  });
-
-  for (const candidate of candidates.slice(0, dedupeConfig.llmMaxPairs)) {
-    if (consumedEntryIds.has(candidate.keeper.id) || consumedEntryIds.has(candidate.duplicate.id)) {
-      llmSummary.skippedPairs += 1;
-      continue;
-    }
-
-    const decision = await requestSemanticTitleDecision(openRouterConfig, candidate);
-    llmSummary.checkedPairs += 1;
-
-    if (!decision.sameStory || decision.confidence < dedupeConfig.llmAutoMatchConfidence) {
-      llmSummary.rejectedPairs += 1;
-      continue;
-    }
-
-    consumedEntryIds.add(candidate.duplicate.id);
-    llmSummary.matchedPairs += 1;
-    groups.push(createSemanticTitleGroup(candidate, decision, windowDays));
-  }
-
-  llmSummary.skippedPairs += Math.max(candidates.length - dedupeConfig.llmMaxPairs, 0);
-
-  if (groups.length === 0) {
-    return {
-      ...preview,
-      llm: llmSummary
-    };
-  }
-
-  const allGroups = [...preview.groups, ...groups];
-
-  return {
-    ...preview,
-    groups: allGroups,
-    markReadEntryIds: [...new Set(allGroups.flatMap((group) => group.duplicates.map((entry) => entry.id)))],
-    llm: llmSummary
-  };
-}
-
-function createLlmSummary(summary: Partial<DedupeLlmSummary> = {}): DedupeLlmSummary {
-  return {
-    enabled: summary.enabled ?? false,
-    model: summary.model ?? null,
-    candidatePairs: summary.candidatePairs ?? 0,
-    checkedPairs: summary.checkedPairs ?? 0,
-    matchedPairs: summary.matchedPairs ?? 0,
-    rejectedPairs: summary.rejectedPairs ?? 0,
-    skippedPairs: summary.skippedPairs ?? 0,
-    ...(summary.error ? { error: summary.error } : {})
-  };
-}
-
-async function createSemanticTitleCandidates(
-  entries: MinifluxEntry[],
-  preview: DedupePreview,
-  windowDays: number,
-  dedupeConfig: DedupeRuntimeConfig
-): Promise<SemanticTitleCandidate[]> {
-  const dedupeEntries = entries.filter(isDedupeEligibleEntry).sort(compareEntriesOldestFirst);
-  const deterministicEntryIds = new Set([
-    ...preview.markReadEntryIds,
-    ...preview.groups.flatMap((group) => [group.keeper.id, ...group.duplicates.map((entry) => entry.id)])
-  ]);
-  const maxWindowMs = windowDays * 24 * 60 * 60 * 1000;
-  const candidates: SemanticTitleCandidate[] = [];
-
-  for (let leftIndex = 0; leftIndex < dedupeEntries.length; leftIndex += 1) {
-    if (leftIndex > 0 && leftIndex % 50 === 0) {
-      await waitImmediate();
-    }
-
-    const left = dedupeEntries[leftIndex];
-
-    if (deterministicEntryIds.has(left.id)) {
-      continue;
-    }
-
-    for (let rightIndex = leftIndex + 1; rightIndex < dedupeEntries.length; rightIndex += 1) {
-      const right = dedupeEntries[rightIndex];
-
-      if (deterministicEntryIds.has(right.id)) {
-        continue;
-      }
-
-      const distance = Math.abs(Date.parse(left.published_at) - Date.parse(right.published_at));
-      if (!Number.isFinite(distance) || distance > maxWindowMs) {
-        continue;
-      }
-
-      const localScore = scoreSimilarTitles(left.title, right.title, dedupeConfig);
-      if (localScore < dedupeConfig.llmCandidateMinScore) {
-        continue;
-      }
-
-      const [keeper, duplicate] = [left, right].sort(compareEntriesOldestFirst);
-
-      if (duplicate.status !== "unread") {
-        continue;
-      }
-
-      candidates.push({ keeper, duplicate, localScore });
-    }
-  }
-
-  return candidates.sort((left, right) => right.localScore - left.localScore);
-}
-
-async function requestSemanticTitleDecision(
-  config: OpenRouterConfig,
-  candidate: SemanticTitleCandidate
-): Promise<SemanticTitleDecision> {
-  const response = await fetch(`${config.baseUrl}/chat/completions`, {
-    method: "POST",
-    signal: AbortSignal.timeout(openRouterRequestTimeoutMs),
-    headers: {
-      Authorization: `Bearer ${config.apiKey}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": "https://fluxfilters.autonate.dev",
-      "X-Title": "Flux Filters"
-    },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "You compare two RSS articles for deduplication. Return compact JSON only: same_story boolean, confidence number from 0 to 1, and reason string. Be strict. same_story is true only when both articles are about the same specific event, announcement, report, match, transfer, court case, road closure, injury, death, product release, or materially identical article angle. Reject matches when they only share a person, team, place, league, tournament, company, broad topic, date window, or feed category. Reject roundups, live blogs, list articles, previews, explainers, opinion pieces, and background profiles unless both titles clearly point to the same specific item within them. If one article is about a different action, outcome, location, organisation, or time, return same_story false. Use confidence >= 0.93 only for near-certain duplicates."
-        },
-        {
-          role: "user",
-          content: JSON.stringify({
-            article_a: {
-              title: candidate.keeper.title,
-              url: candidate.keeper.url,
-              feed: candidate.keeper.feed?.title ?? `Feed ${candidate.keeper.feed_id}`,
-              published_at: candidate.keeper.published_at
-            },
-            article_b: {
-              title: candidate.duplicate.title,
-              url: candidate.duplicate.url,
-              feed: candidate.duplicate.feed?.title ?? `Feed ${candidate.duplicate.feed_id}`,
-              published_at: candidate.duplicate.published_at
-            },
-            local_similarity_score: candidate.localScore
-          })
-        }
-      ]
-    })
-  });
-
-  if (!response.ok) {
-    throw new Error(`OpenRouter dedupe request failed with status ${response.status}.`);
-  }
-
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = payload.choices?.[0]?.message?.content ?? "{}";
-  const decision = JSON.parse(content) as {
-    same_story?: unknown;
-    confidence?: unknown;
-    reason?: unknown;
-  };
-
-  return {
-    sameStory: decision.same_story === true,
-    confidence:
-      typeof decision.confidence === "number" && Number.isFinite(decision.confidence)
-        ? Math.min(Math.max(decision.confidence, 0), 1)
-        : 0,
-    reason: typeof decision.reason === "string" ? decision.reason.trim().slice(0, 160) : ""
-  };
-}
-
-function createSemanticTitleGroup(
-  candidate: SemanticTitleCandidate,
-  decision: SemanticTitleDecision,
-  windowDays: number
-): DedupeGroup {
-  return {
-    id: `semantic-title-${hashText(`${candidate.keeper.id}:${candidate.duplicate.id}`)}`,
-    stage: "semantic-title",
-    reason:
-      decision.reason ||
-      `Semantic title match within the ${windowDays}-day window using OpenRouter`,
-    score: Number(decision.confidence.toFixed(3)),
-    keeper: summariseEntry(candidate.keeper),
-    duplicates: [summariseEntry(candidate.duplicate)]
-  };
-}
-
-function hashText(value: string): string {
-  let hash = 0;
-
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
-  }
-
-  return hash.toString(36);
+function createServerDedupePreview(entries: MinifluxEntry[], windowDays: number): DedupePreview {
+  return createDedupePreview(entries, { windowDays });
 }
 
 async function runDedupeJob(
   session: SessionPayload,
   windowDays: number,
-  mode: DedupeAuditRun["mode"],
-  notificationConfig = getDedupeNotificationConfig(),
-  options: { includeSemantic?: boolean } = {}
+  mode: DedupeAuditRun["mode"]
 ): Promise<DedupeAuditRun | null> {
   const entries = await fetchRecentEntriesForDedupe(session, windowDays);
-  const preview = await createServerDedupePreview(entries.entries, windowDays, {
-    includeSemantic: options.includeSemantic ?? true
-  });
+  const preview = createServerDedupePreview(entries.entries, windowDays);
 
   if (preview.markReadEntryIds.length === 0) {
     return null;
@@ -858,7 +463,6 @@ async function runDedupeJob(
   await markEntriesStatus(session, preview.markReadEntryIds, "read");
   const run = createAuditRun(mode, preview);
   await appendDedupeAuditRun(run);
-  await notifyFilteredEntries(run, notificationConfig);
   return run;
 }
 
@@ -868,7 +472,6 @@ let automaticDedupePending = false;
 function triggerAutomaticDedupeJob(
   session: SessionPayload,
   windowDays: number,
-  includeSemantic: boolean,
   trigger: string
 ): "started" | "queued" {
   if (automaticDedupeRunning) {
@@ -886,9 +489,7 @@ function triggerAutomaticDedupeJob(
         automaticDedupePending = false;
 
         try {
-          const run = await runDedupeJob(session, windowDays, "automatic", undefined, {
-            includeSemantic
-          });
+          const run = await runDedupeJob(session, windowDays, "automatic");
 
           if (run) {
             console.log(
@@ -911,51 +512,6 @@ function triggerAutomaticDedupeJob(
   return "started";
 }
 
-function formatDedupeStage(stage: DedupeGroup["stage"]): string {
-  return stage
-    .split("-")
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
-
-function formatEntryStatus(status: DedupeGroup["keeper"]["status"]): string {
-  return status
-    .split("_")
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
-
-function formatEntryLine(prefix: string, entry: DedupeGroup["keeper"]): string {
-  const feedTitle = entry.feedTitle ? ` (${entry.feedTitle})` : "";
-  return `${prefix}: ${entry.title}${feedTitle}\n${entry.url}`;
-}
-
-function formatFilteredEntriesMessage(run: DedupeAuditRun): string {
-  const visibleGroups = run.groups.slice(0, 5);
-  const lines = visibleGroups.flatMap((group, index) => {
-    const duplicateLines = group.duplicates
-      .slice(0, 3)
-      .flatMap((entry) => [formatEntryLine("Filtered out", entry), ""]);
-
-    if (group.duplicates.length > 3) {
-      duplicateLines.push(`...and ${group.duplicates.length - 3} more filtered articles in this group.`, "");
-    }
-
-    return [
-      `Filter ${index + 1}: ${formatDedupeStage(group.stage)}`,
-      formatEntryLine(`Kept ${formatEntryStatus(group.keeper.status)}`, group.keeper),
-      "",
-      ...duplicateLines
-    ];
-  });
-
-  if (run.groups.length > visibleGroups.length) {
-    lines.push(`...and ${run.groups.length - visibleGroups.length} more duplicate groups.`);
-  }
-
-  return lines.join("\n").trim();
-}
-
 async function publishNtfyNotification(
   config: NtfyConfig,
   notification: { title: string; body: string; priority?: string; tags?: string }
@@ -973,34 +529,6 @@ async function publishNtfyNotification(
 
   if (!response.ok) {
     throw new Error(`ntfy publish failed with status ${response.status}.`);
-  }
-}
-
-async function notifyFilteredEntries(
-  run: DedupeAuditRun,
-  notificationConfig: DedupeNotificationConfig
-): Promise<void> {
-  if (!notificationConfig.enabled || run.markedReadCount === 0) {
-    return;
-  }
-
-  if (!notificationConfig.ntfy) {
-    console.error("Dedupe ntfy notifications are enabled but ntfy configuration is incomplete.");
-    return;
-  }
-
-  try {
-    await publishNtfyNotification(notificationConfig.ntfy, {
-      title:
-        run.markedReadCount === 1
-          ? "Flux Filters filtered 1 article"
-          : `Flux Filters filtered ${run.markedReadCount} articles`,
-      priority: run.markedReadCount >= 5 ? "high" : "default",
-      tags: "wastebasket,rss",
-      body: formatFilteredEntriesMessage(run)
-    });
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : "Dedupe ntfy notification failed.");
   }
 }
 
@@ -1216,13 +744,12 @@ function startDedupeScheduler() {
       triggerAutomaticDedupeJob(
         config.session,
         config.windowDays,
-        config.includeSemantic,
         "fallback timer"
       );
     }
   }, intervalMs);
   console.log(
-    `Dedupe automation enabled: webhook-ready, fallback every ${config.intervalMinutes} minutes, ${config.windowDays}-day window, semantic matching ${config.includeSemantic ? "enabled" : "disabled"}.`
+    `Dedupe automation enabled: exact URL/title matching, webhook-ready, fallback every ${config.intervalMinutes} minutes, ${config.windowDays}-day window.`
   );
 }
 
@@ -1351,7 +878,6 @@ app.post("/api/miniflux/webhook/dedupe", (request, response) => {
     const triggerStatus = triggerAutomaticDedupeJob(
       config.session,
       config.windowDays,
-      config.includeSemantic,
       `Miniflux webhook (${entryCount} new entries)`
     );
 
@@ -1513,9 +1039,7 @@ app.get("/api/dedupe/preview", async (request, response) => {
     const session = getSessionFromHeaders(request);
     const windowDays = getDedupeWindowDays(request.query.windowDays);
     const entries = await fetchRecentEntriesForDedupe(session, windowDays);
-    const preview: DedupePreview = await createServerDedupePreview(entries.entries, windowDays, {
-      includeSemantic: request.query.semantic === "true"
-    });
+    const preview: DedupePreview = createServerDedupePreview(entries.entries, windowDays);
 
     response.json(preview);
   } catch (error) {
@@ -1541,7 +1065,7 @@ app.put("/api/dedupe/apply", async (request, response) => {
     const payload = request.body as DedupeApplyPayload;
     const entryIds = getEntryIds(payload.entryIds);
     const entries = await fetchRecentEntriesForDedupe(session, 7);
-    const preview = filterPreviewForEntryIds(await createServerDedupePreview(entries.entries, 7), entryIds);
+    const preview = filterPreviewForEntryIds(createServerDedupePreview(entries.entries, 7), entryIds);
 
     if (preview.markReadEntryIds.length === 0) {
       response.json({ markedReadCount: 0, entryIds: [] });
@@ -1551,7 +1075,6 @@ app.put("/api/dedupe/apply", async (request, response) => {
     await markEntriesStatus(session, preview.markReadEntryIds, "read");
     const run = createAuditRun("manual", preview);
     await appendDedupeAuditRun(run);
-    await notifyFilteredEntries(run, getDedupeNotificationConfig());
 
     response.json({
       markedReadCount: preview.markReadEntryIds.length,

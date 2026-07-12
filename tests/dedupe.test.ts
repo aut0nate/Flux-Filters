@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   createDedupePreview,
-  normaliseDedupeConfig,
   normaliseEntryTitle,
-  normaliseEntryUrl,
-  scoreSimilarTitles
+  normaliseEntryUrl
 } from "../src/shared/dedupe";
 import type { MinifluxEntry } from "../src/shared/miniflux";
 
@@ -39,66 +37,6 @@ describe("Miniflux dedupe helpers", () => {
     expect(normaliseEntryTitle("  OpenAI plans ChatGPT overhaul  - FT  ")).toBe(
       "openai plans chatgpt overhaul"
     );
-  });
-
-  it("scores strongly similar titles", () => {
-    expect(
-      scoreSimilarTitles(
-        "OpenAI Overhauls ChatGPT Into 'Superapp' Ahead of Listing",
-        "OpenAI plans ChatGPT 'superapp' overhaul ahead of listing, FT reports"
-      )
-    ).toBeGreaterThanOrEqual(0.82);
-  });
-
-  it("scores shared named-subject titles as similar when the angle changes", () => {
-    expect(
-      scoreSimilarTitles(
-        "David Sullivan: how did the pornographer rise so high in modern football?",
-        "David Sullivan steps down at West Ham to fight claims about private life"
-      )
-    ).toBeGreaterThanOrEqual(0.82);
-  });
-
-  it("does not treat broad event names as enough for a similar-title match", () => {
-    expect(
-      scoreSimilarTitles(
-        "World Cup: Scotland's Steve Clarke has 'decisions to make' for Haiti opener",
-        "France's Eduardo Camavinga attends Harvard after World Cup omission"
-      )
-    ).toBeLessThan(0.82);
-    expect(
-      scoreSimilarTitles(
-        "Iran's football team granted visas to enter US for World Cup, officials say",
-        "World Cup 2026: Are Portugal a better team without Cristiano Ronaldo?"
-      )
-    ).toBeLessThan(0.82);
-  });
-
-  it("normalises custom dedupe config values", () => {
-    expect(
-      normaliseDedupeConfig({
-        sourceWords: [" BBC ", "bbc", "Reuters"],
-        titleStopWords: [" The ", "And"],
-        genericSharedEntities: [" World   Cup "],
-        similarTitleThreshold: 1.5,
-        entityAnchoredThreshold: -1
-      })
-    ).toMatchObject({
-      sourceWords: ["bbc", "reuters"],
-      titleStopWords: ["the", "and"],
-      genericSharedEntities: ["world cup"],
-      similarTitleThreshold: 1,
-      entityAnchoredThreshold: 0
-    });
-  });
-
-  it("allows source words to be adjusted without code changes", () => {
-    expect(scoreSimilarTitles("OpenAI report", "OpenAI update")).toBe(0.667);
-    expect(
-      scoreSimilarTitles("OpenAI report", "OpenAI update", {
-        sourceWords: ["openai"]
-      })
-    ).toBe(0);
   });
 
   it("keeps the oldest URL duplicate and marks newer duplicates as read candidates", () => {
@@ -166,7 +104,7 @@ describe("Miniflux dedupe helpers", () => {
     expect(preview.markReadEntryIds).toHaveLength(0);
   });
 
-  it("leaves broader cross-feed stories about the same named subject for semantic review", () => {
+  it("does not group broader cross-feed stories about the same named subject", () => {
     const preview = createDedupePreview([
       createEntry({
         id: 1,

@@ -1,6 +1,6 @@
 import type { MinifluxEntry } from "./miniflux.js";
 
-export type DedupeMatchStage = "url" | "title" | "similar-title" | "semantic-title";
+export type DedupeMatchStage = "url" | "title";
 
 export interface DedupeEntrySummary {
   id: number;
@@ -21,17 +21,6 @@ export interface DedupeGroup {
   duplicates: DedupeEntrySummary[];
 }
 
-export interface DedupeLlmSummary {
-  enabled: boolean;
-  model: string | null;
-  candidatePairs: number;
-  checkedPairs: number;
-  matchedPairs: number;
-  rejectedPairs: number;
-  skippedPairs: number;
-  error?: string;
-}
-
 export interface DedupePreview {
   generatedAt: string;
   windowDays: number;
@@ -39,7 +28,6 @@ export interface DedupePreview {
   totalCheckedEntries: number;
   groups: DedupeGroup[];
   markReadEntryIds: number[];
-  llm?: DedupeLlmSummary;
 }
 
 export interface DedupeAuditRun {
@@ -52,17 +40,13 @@ export interface DedupeAuditRun {
   markedReadCount: number;
   markedReadEntryIds: number[];
   groups: DedupeGroup[];
-  llm?: DedupeLlmSummary;
 }
 
 interface DedupeOptions {
   windowDays?: number;
-  config?: Partial<DedupeConfig>;
 }
 
 const DEFAULT_WINDOW_DAYS = 7;
-const DEFAULT_SIMILAR_TITLE_THRESHOLD = 0.82;
-const DEFAULT_ENTITY_ANCHORED_THRESHOLD = 0.22;
 const TRACKING_PARAMS = new Set([
   "fbclid",
   "gclid",
@@ -71,118 +55,7 @@ const TRACKING_PARAMS = new Set([
   "mc_eid",
   "msclkid"
 ]);
-const DEFAULT_SOURCE_WORDS = [
-  "afp",
-  "ap",
-  "bbc",
-  "bloomberg",
-  "cnn",
-  "ft",
-  "guardian",
-  "reuters",
-  "report",
-  "reports",
-  "says",
-  "source",
-  "sources"
-];
-const DEFAULT_TITLE_STOP_WORDS = [
-  "a",
-  "an",
-  "and",
-  "as",
-  "at",
-  "by",
-  "did",
-  "does",
-  "down",
-  "for",
-  "from",
-  "has",
-  "have",
-  "he",
-  "her",
-  "high",
-  "his",
-  "how",
-  "in",
-  "into",
-  "is",
-  "it",
-  "its",
-  "of",
-  "on",
-  "or",
-  "over",
-  "she",
-  "so",
-  "their",
-  "the",
-  "they",
-  "to",
-  "up",
-  "was",
-  "were",
-  "with"
-];
-const DEFAULT_GENERIC_SHARED_ENTITIES = [
-  "africa cup",
-  "asian cup",
-  "carabao cup",
-  "champions league",
-  "club world cup",
-  "europa league",
-  "fa cup",
-  "nations league",
-  "premier league",
-  "world cup",
-  "world cup 2026"
-];
-const DEFAULT_GENERIC_ENTITY_PATTERN =
-  "\\b(?:cup|league|championship|tournament|opener|qualifier|finals?)\\b";
 const EXCLUDED_DEDUPE_CATEGORY_TITLES = new Set(["newsletter"]);
-
-export interface DedupeConfig {
-  similarTitleThreshold: number;
-  sourceWords: string[];
-  titleStopWords: string[];
-  entityAnchoredThreshold: number;
-  genericSharedEntities: string[];
-  genericEntityPattern: string;
-}
-
-export const DEFAULT_DEDUPE_CONFIG: DedupeConfig = {
-  similarTitleThreshold: DEFAULT_SIMILAR_TITLE_THRESHOLD,
-  sourceWords: DEFAULT_SOURCE_WORDS,
-  titleStopWords: DEFAULT_TITLE_STOP_WORDS,
-  entityAnchoredThreshold: DEFAULT_ENTITY_ANCHORED_THRESHOLD,
-  genericSharedEntities: DEFAULT_GENERIC_SHARED_ENTITIES,
-  genericEntityPattern: DEFAULT_GENERIC_ENTITY_PATTERN
-};
-
-export function normaliseDedupeConfig(config: Partial<DedupeConfig> = {}): DedupeConfig {
-  return {
-    similarTitleThreshold: getConfigNumber(
-      config.similarTitleThreshold,
-      DEFAULT_DEDUPE_CONFIG.similarTitleThreshold,
-      0,
-      1
-    ),
-    sourceWords: normaliseConfigWords(config.sourceWords, DEFAULT_DEDUPE_CONFIG.sourceWords),
-    titleStopWords: normaliseConfigWords(config.titleStopWords, DEFAULT_DEDUPE_CONFIG.titleStopWords),
-    entityAnchoredThreshold: getConfigNumber(
-      config.entityAnchoredThreshold,
-      DEFAULT_DEDUPE_CONFIG.entityAnchoredThreshold,
-      0,
-      1
-    ),
-    genericSharedEntities: normaliseConfigWords(
-      config.genericSharedEntities,
-      DEFAULT_DEDUPE_CONFIG.genericSharedEntities
-    ),
-    genericEntityPattern: config.genericEntityPattern?.trim() || DEFAULT_DEDUPE_CONFIG.genericEntityPattern
-  };
-}
 
 export function normaliseEntryUrl(value: string): string {
   const trimmedValue = value.trim();
@@ -222,44 +95,6 @@ export function normaliseEntryTitle(value: string): string {
     .replace(/\s+/g, " ")
     .replace(/\s+-\s+[^-]{2,40}$/g, "")
     .trim();
-}
-
-export function getTitleTokens(value: string, config: Partial<DedupeConfig> = {}): string[] {
-  const resolvedConfig = normaliseDedupeConfig(config);
-  const titleStopWords = new Set(resolvedConfig.titleStopWords);
-  const sourceWords = new Set(resolvedConfig.sourceWords);
-  const tokens = normaliseEntryTitle(value)
-    .replace(/['"]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .split(" ")
-    .map((token) => stemToken(token.trim()))
-    .filter((token) => token.length > 1)
-    .filter((token) => !titleStopWords.has(token))
-    .filter((token) => !sourceWords.has(token));
-
-  return [...new Set(tokens)];
-}
-
-export function scoreSimilarTitles(
-  left: string,
-  right: string,
-  config: Partial<DedupeConfig> = {}
-): number {
-  const resolvedConfig = normaliseDedupeConfig(config);
-  const leftTokens = getTitleTokens(left, resolvedConfig);
-  const rightTokens = getTitleTokens(right, resolvedConfig);
-
-  if (leftTokens.length === 0 || rightTokens.length === 0) {
-    return 0;
-  }
-
-  const leftSet = new Set(leftTokens);
-  const rightSet = new Set(rightTokens);
-  const shared = [...leftSet].filter((token) => rightSet.has(token)).length;
-  const tokenScore = (2 * shared) / (leftSet.size + rightSet.size);
-  const entityScore = scoreSharedEntities(left, right, tokenScore, resolvedConfig);
-
-  return Number(Math.max(tokenScore, entityScore).toFixed(3));
 }
 
 export function createDedupePreview(
@@ -405,104 +240,6 @@ export function compareEntriesOldestFirst(left: MinifluxEntry, right: MinifluxEn
 function getEntryTime(entry: MinifluxEntry): number {
   const timestamp = Date.parse(entry.published_at);
   return Number.isFinite(timestamp) ? timestamp : 0;
-}
-
-function stemToken(token: string): string {
-  if (token.length > 5 && token.endsWith("ing")) {
-    return token.slice(0, -3);
-  }
-
-  if (token.length > 4 && token.endsWith("ed")) {
-    return token.slice(0, -2);
-  }
-
-  if (token.length > 4 && token.endsWith("es")) {
-    return token.slice(0, -2);
-  }
-
-  if (token.length > 3 && token.endsWith("s")) {
-    return token.slice(0, -1);
-  }
-
-  return token;
-}
-
-function scoreSharedEntities(
-  left: string,
-  right: string,
-  tokenScore: number,
-  config: DedupeConfig
-): number {
-  if (tokenScore < config.entityAnchoredThreshold) {
-    return 0;
-  }
-
-  const leftEntities = getTitleEntities(left, config);
-  const rightEntities = new Set(getTitleEntities(right, config));
-  const hasSharedEntity = leftEntities.some(
-    (entity) => rightEntities.has(entity) && isDistinctiveSharedEntity(entity, config)
-  );
-
-  if (!hasSharedEntity) {
-    return 0;
-  }
-
-  return Math.min(0.9, 0.74 + tokenScore * 0.45);
-}
-
-function getTitleEntities(value: string, config: DedupeConfig): string[] {
-  const sourceWords = new Set(config.sourceWords);
-  const matches = value.matchAll(
-    /\b(?:[A-Z][a-z]+|[A-Z]{2,})(?:['’]s)?(?:\s+(?:[A-Z][a-z]+|[A-Z]{2,})(?:['’]s)?)+/g
-  );
-
-  return [...matches]
-    .map((match) =>
-      match[0]
-        .replace(/[’']/g, "")
-        .toLowerCase()
-        .replace(/\s+/g, " ")
-    .trim()
-    )
-    .filter((entity) => entity.split(" ").length >= 2)
-    .filter((entity) => !sourceWords.has(entity));
-}
-
-function isDistinctiveSharedEntity(entity: string, config: DedupeConfig): boolean {
-  if (new Set(config.genericSharedEntities).has(entity)) {
-    return false;
-  }
-
-  if (new RegExp(config.genericEntityPattern).test(entity)) {
-    return false;
-  }
-
-  return true;
-}
-
-function getConfigNumber(
-  value: number | undefined,
-  fallback: number,
-  minimum: number,
-  maximum: number
-): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return fallback;
-  }
-
-  return Math.min(Math.max(value, minimum), maximum);
-}
-
-function normaliseConfigWords(value: string[] | undefined, fallback: string[]): string[] {
-  const words = Array.isArray(value) ? value : fallback;
-
-  return [
-    ...new Set(
-      words
-        .map((word) => word.trim().toLowerCase().replace(/\s+/g, " "))
-        .filter(Boolean)
-    )
-  ];
 }
 
 function isExcludedDedupeCategory(value: string | undefined): boolean {
