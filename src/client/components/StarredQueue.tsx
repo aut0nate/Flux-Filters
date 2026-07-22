@@ -380,11 +380,16 @@ export default function StarredQueue({
                       <span>
                         Selected {selectedRuleText.label}: {selectedRuleText.text}
                       </span>
-                      {selectedRuleText.field === "EntryTitle" ? (
+                      {selectedRuleText.field === "EntryTitle" ||
+                      selectedRuleText.field === "EntryContent" ? (
                         <>
                           <button
                             type="button"
-                            className="primary-button compact-button"
+                            className={`${
+                              selectedRuleText.field === "EntryTitle"
+                                ? "primary-button"
+                                : "ghost-button"
+                            } compact-button`}
                             onPointerDown={preserveLiveSelection}
                             onTouchStart={preserveLiveSelection}
                             onClick={() => handleAddSelectedRule(entry, "EntryTitle")}
@@ -393,7 +398,11 @@ export default function StarredQueue({
                           </button>
                           <button
                             type="button"
-                            className="ghost-button compact-button"
+                            className={`${
+                              selectedRuleText.field === "EntryContent"
+                                ? "primary-button"
+                                : "ghost-button"
+                            } compact-button`}
                             onPointerDown={preserveLiveSelection}
                             onTouchStart={preserveLiveSelection}
                             onClick={() => handleAddSelectedRule(entry, "EntryContent")}
