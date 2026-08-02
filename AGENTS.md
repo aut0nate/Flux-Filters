@@ -66,6 +66,7 @@ The browser holds the Miniflux API token in session storage only. The Express se
 - Keep `.env` files out of Git.
 - Restrict the proxy in production with `MINIFLUX_ALLOWED_HOSTS`.
 - Automatic dedupe uses `MINIFLUX_BASE_URL` and `MINIFLUX_API_TOKEN` from the server `.env`; never expose or log that token.
+- Background similar-article scanning uses the same server-side Miniflux credentials, refreshes its in-memory preview every `SIMILAR_SCAN_INTERVAL_MINUTES`, and must remain read-only until the user manually confirms entries to mark read.
 - Signed Miniflux dedupe webhooks use `MINIFLUX_WEBHOOK_SECRET`; never expose or log the secret or webhook signature.
 - Failed-feed notifications use the same server-side Miniflux token plus `NTFY_ACCESS_TOKEN`; never expose or log either token.
 - Do not log API tokens.

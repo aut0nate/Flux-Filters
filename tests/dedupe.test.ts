@@ -55,7 +55,7 @@ describe("Miniflux dedupe helpers", () => {
 
     expect(preview.groups).toHaveLength(1);
     expect(preview.groups[0]).toMatchObject({
-      stage: "url",
+      stage: "url-and-title",
       keeper: { id: 1 },
       duplicates: [{ id: 2 }]
     });
@@ -198,7 +198,7 @@ describe("Miniflux dedupe helpers", () => {
 
     expect(preview.groups).toHaveLength(1);
     expect(preview.groups[0]).toMatchObject({
-      stage: "url",
+      stage: "url-and-title",
       keeper: { id: 1, status: "read" },
       duplicates: [{ id: 2, status: "unread" }]
     });
@@ -404,13 +404,17 @@ describe("Miniflux dedupe helpers", () => {
     expect(preview.markReadEntryIds).toHaveLength(0);
   });
 
-  it("does not propose action when every duplicate is already read", () => {
+  it("shows exact duplicate groups even when every newer copy is already read", () => {
     const preview = createDedupePreview([
       createEntry({ id: 1, status: "read" }),
       createEntry({ id: 2, status: "read", url: "https://example.com/article?utm_medium=email" })
     ]);
 
-    expect(preview.groups).toHaveLength(0);
+    expect(preview.groups).toHaveLength(1);
+    expect(preview.groups[0]).toMatchObject({
+      keeper: { id: 1, status: "read" },
+      duplicates: [{ id: 2, status: "read" }]
+    });
     expect(preview.markReadEntryIds).toHaveLength(0);
   });
 });

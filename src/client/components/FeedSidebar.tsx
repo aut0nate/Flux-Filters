@@ -1,5 +1,5 @@
 import type { MinifluxFeed } from "../../shared/miniflux";
-import { countRules, getFeedAllowRules, getFeedBlockRules } from "../../shared/miniflux";
+import { countRules, getFeedAllowRules, getFeedBlockRules, hasFeedFailure } from "../../shared/miniflux";
 
 interface FeedSidebarProps {
   feeds: MinifluxFeed[];
@@ -21,12 +21,12 @@ export default function FeedSidebar({
   onSelectFeed
 }: FeedSidebarProps) {
   return (
-    <aside className="sidebar">
+    <section className="sidebar">
       <div className="sidebar__top">
         <div className="sidebar__heading">
           <div>
-            <p className="eyebrow">Feed Dashboard</p>
-            <h2>Feeds</h2>
+            <p className="eyebrow">Browse and refine</p>
+            <h2>All feeds</h2>
           </div>
           <span className="pill sidebar__count">{feeds.length}</span>
         </div>
@@ -35,7 +35,8 @@ export default function FeedSidebar({
           <input
             className="search-input"
             type="search"
-            placeholder="Search Feeds"
+            placeholder="Search by name or address"
+            aria-label="Search feeds"
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
           />
@@ -46,7 +47,7 @@ export default function FeedSidebar({
               checked={onlyWithRules}
               onChange={(event) => onOnlyWithRulesChange(event.target.checked)}
             />
-            <span>Only Show Feeds with Rules</span>
+            <span>Only show feeds with rules</span>
           </label>
         </div>
 
@@ -64,6 +65,7 @@ export default function FeedSidebar({
           const blockCount = countRules(getFeedBlockRules(feed));
           const allowCount = countRules(getFeedAllowRules(feed));
           const selected = feed.id === selectedFeedId;
+          const failed = hasFeedFailure(feed);
 
           return (
             <button
@@ -73,18 +75,18 @@ export default function FeedSidebar({
               onClick={() => onSelectFeed(feed.id)}
             >
               <div className="feed-item__title-row">
-                <strong>{feed.title}</strong>
+                <strong><span className={`status-dot${failed ? " status-dot--failed" : ""}`} aria-label={failed ? "Feed failing" : "Feed healthy"} />{feed.title}</strong>
                 <span className="feed-item__id">#{feed.id}</span>
               </div>
               <p>{feed.feed_url}</p>
               <div className="feed-item__counts">
-                <span>{blockCount} block</span>
-                <span>{allowCount} allow</span>
+                <span><b>{blockCount}</b> block</span>
+                <span><b>{allowCount}</b> allow</span>
               </div>
             </button>
           );
         })}
       </div>
-    </aside>
+    </section>
   );
 }

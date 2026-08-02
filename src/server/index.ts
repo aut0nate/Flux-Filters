@@ -10,6 +10,7 @@ import {
   type DedupeAuditRun,
   type DedupePreview
 } from "../shared/dedupe.js";
+import { createSimilarPreview, type SimilarPreview } from "../shared/similar.js";
 import type {
   MinifluxEntriesResponse,
   MinifluxEntry,
@@ -70,6 +71,13 @@ interface DedupeJobConfig {
   session: SessionPayload | null;
 }
 
+interface SimilarScanJobConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  windowDays: number;
+  session: SessionPayload | null;
+}
+
 interface NtfyConfig {
   baseUrl: string;
   topic: string;
@@ -107,6 +115,12 @@ interface FailedFeedSummary {
   errorCount: number;
   errorMessage: string;
 }
+
+let cachedSimilarPreview: SimilarPreview | null = null;
+let activeSimilarScan: Promise<SimilarPreview> | null = null;
+let similarAutomaticScanEnabled = false;
+let similarScanIntervalMinutes = 60;
+let similarNextScanAt: string | null = null;
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -325,6 +339,15 @@ function getDedupeJobConfig(): DedupeJobConfig {
     intervalMinutes: getPositiveIntegerEnv("DEDUPE_INTERVAL_MINUTES", 30, 5, 1440),
     windowDays: getPositiveIntegerEnv("DEDUPE_WINDOW_DAYS", 7, 1, 30),
     session
+  };
+}
+
+function getSimilarScanJobConfig(): SimilarScanJobConfig {
+  return {
+    enabled: process.env.SIMILAR_ARTICLES_SCAN_ENABLED !== "false",
+    intervalMinutes: getPositiveIntegerEnv("SIMILAR_SCAN_INTERVAL_MINUTES", 60, 5, 1440),
+    windowDays: getPositiveIntegerEnv("SIMILAR_SCAN_WINDOW_DAYS", 7, 1, 30),
+    session: getServerMinifluxSession()
   };
 }
 
@@ -702,7 +725,8 @@ function getWebhookEntryCount(request: express.Request): number {
 }
 
 function filterPreviewForEntryIds(preview: DedupePreview, entryIds: number[]): DedupePreview {
-  const requestedEntryIds = new Set(entryIds);
+  const allowedEntryIds = new Set(preview.markReadEntryIds);
+  const requestedEntryIds = new Set(entryIds.filter((entryId) => allowedEntryIds.has(entryId)));
   const groups = preview.groups
     .map((group) => ({
       ...group,
@@ -716,6 +740,144 @@ function filterPreviewForEntryIds(preview: DedupePreview, entryIds: number[]): D
     groups,
     markReadEntryIds
   };
+}
+
+function filterSimilarPreviewForEntryIds(
+  preview: SimilarPreview,
+  entryIds: number[]
+): SimilarPreview {
+  const allowedEntryIds = new Set(preview.selectableEntryIds);
+  const requestedEntryIds = new Set(entryIds.filter((entryId) => allowedEntryIds.has(entryId)));
+  const groups = preview.groups
+    .map((group) => ({
+      ...group,
+      candidates: group.candidates.filter((candidate) => requestedEntryIds.has(candidate.entry.id))
+    }))
+    .filter((group) => group.candidates.length > 0);
+
+  return {
+    ...preview,
+    groups,
+    selectableEntryIds: [...requestedEntryIds]
+  };
+}
+
+function addSimilarScanStatus(
+  preview: SimilarPreview,
+  scanSource: "background" | "manual"
+): SimilarPreview {
+  return {
+    ...preview,
+    scanSource,
+    automaticScanEnabled: similarAutomaticScanEnabled,
+    scanIntervalMinutes: similarScanIntervalMinutes,
+    nextScanAt: similarNextScanAt
+  };
+}
+
+async function runSimilarScan(
+  session: SessionPayload,
+  windowDays: number,
+  scanSource: "background" | "manual"
+): Promise<SimilarPreview> {
+  if (activeSimilarScan) {
+    return activeSimilarScan;
+  }
+
+  activeSimilarScan = (async () => {
+    const entries = await fetchRecentEntriesForDedupe(session, windowDays);
+    const preview = addSimilarScanStatus(
+      createSimilarPreview(entries.entries, { windowDays }),
+      scanSource
+    );
+    cachedSimilarPreview = preview;
+    return preview;
+  })();
+
+  try {
+    return await activeSimilarScan;
+  } finally {
+    activeSimilarScan = null;
+  }
+}
+
+function markSimilarPreviewEntriesRead(
+  preview: SimilarPreview,
+  entryIds: number[]
+): SimilarPreview {
+  const markedEntryIds = new Set(entryIds);
+
+  return {
+    ...preview,
+    groups: preview.groups.map((group) => ({
+      ...group,
+      candidates: group.candidates.map((candidate) =>
+        markedEntryIds.has(candidate.entry.id)
+          ? {
+              ...candidate,
+              entry: {
+                ...candidate.entry,
+                status: "read"
+              }
+            }
+          : candidate
+      )
+    })),
+    selectableEntryIds: preview.selectableEntryIds.filter((entryId) => !markedEntryIds.has(entryId))
+  };
+}
+
+function startSimilarArticlesScheduler() {
+  let config: SimilarScanJobConfig;
+
+  try {
+    config = getSimilarScanJobConfig();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Unable to configure similar article scanning.");
+    return;
+  }
+
+  similarScanIntervalMinutes = config.intervalMinutes;
+  similarAutomaticScanEnabled = config.enabled && Boolean(config.session);
+
+  if (!config.enabled) {
+    console.log("Similar article background scanning is disabled.");
+    return;
+  }
+
+  if (!config.session) {
+    console.error(
+      "Similar article background scanning needs MINIFLUX_BASE_URL and MINIFLUX_API_TOKEN. Manual scans remain available."
+    );
+    return;
+  }
+
+  const intervalMs = config.intervalMinutes * 60 * 1000;
+  const scheduleNextScan = () => {
+    similarNextScanAt = new Date(Date.now() + intervalMs).toISOString();
+  };
+  const triggerScan = () => {
+    if (!config.session) {
+      return;
+    }
+
+    scheduleNextScan();
+    void runSimilarScan(config.session, config.windowDays, "background")
+      .then((preview) => {
+        console.log(
+          `Similar article scan checked ${preview.totalCheckedEntries} entries and found ${preview.groups.length} groups.`
+        );
+      })
+      .catch((error) => {
+        console.error(error instanceof Error ? error.message : "Similar article background scan failed.");
+      });
+  };
+
+  triggerScan();
+  setInterval(triggerScan, intervalMs);
+  console.log(
+    `Similar article background scanning enabled every ${config.intervalMinutes} minutes with a ${config.windowDays}-day window.`
+  );
 }
 
 function startDedupeScheduler() {
@@ -1059,6 +1221,74 @@ app.get("/api/dedupe/audit", async (request, response) => {
   }
 });
 
+app.get("/api/similar/preview", async (request, response) => {
+  try {
+    const session = getSessionFromHeaders(request);
+    const windowDays = getDedupeWindowDays(request.query.windowDays);
+    const refresh = request.query.refresh === "true";
+
+    if (refresh) {
+      response.json(await runSimilarScan(session, windowDays, "manual"));
+      return;
+    }
+
+    if (activeSimilarScan) {
+      response.json(await activeSimilarScan);
+      return;
+    }
+
+    if (cachedSimilarPreview && cachedSimilarPreview.windowDays === windowDays) {
+      response.json(
+        addSimilarScanStatus(
+          cachedSimilarPreview,
+          cachedSimilarPreview.scanSource ?? "background"
+        )
+      );
+      return;
+    }
+
+    response.json(await runSimilarScan(session, windowDays, "manual"));
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
+app.put("/api/similar/apply", async (request, response) => {
+  try {
+    const session = getSessionFromHeaders(request);
+    const payload = request.body as DedupeApplyPayload;
+    const entryIds = getEntryIds(payload.entryIds);
+    const entries = await fetchRecentEntriesForDedupe(session, 7);
+    const freshPreview = addSimilarScanStatus(
+      createSimilarPreview(entries.entries, { windowDays: 7 }),
+      "manual"
+    );
+    const preview = filterSimilarPreviewForEntryIds(
+      freshPreview,
+      entryIds
+    );
+
+    if (preview.selectableEntryIds.length === 0) {
+      cachedSimilarPreview = freshPreview;
+      response.json({ markedReadCount: 0, entryIds: [], preview: freshPreview });
+      return;
+    }
+
+    await markEntriesStatus(session, preview.selectableEntryIds, "read");
+    cachedSimilarPreview = markSimilarPreviewEntriesRead(
+      freshPreview,
+      preview.selectableEntryIds
+    );
+    response.json({
+      markedReadCount: preview.selectableEntryIds.length,
+      entryIds: preview.selectableEntryIds,
+      preview: cachedSimilarPreview
+    });
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
 app.put("/api/dedupe/apply", async (request, response) => {
   try {
     const session = getSessionFromHeaders(request);
@@ -1147,5 +1377,6 @@ app.use((request, response, next) => {
 app.listen(port, () => {
   console.log(`Flux Filters listening on port ${port}`);
   startDedupeScheduler();
+  startSimilarArticlesScheduler();
   startFailedFeedsNotificationScheduler();
 });

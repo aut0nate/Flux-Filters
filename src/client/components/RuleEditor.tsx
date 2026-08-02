@@ -46,6 +46,7 @@ interface RuleEditorProps {
   onSave: () => Promise<void>;
   onReset: () => void;
   onBack: () => void;
+  backLabel?: string;
   saving: boolean;
   dirty: boolean;
   saveError: string;
@@ -179,6 +180,7 @@ export default function RuleEditor({
   onSave,
   onReset,
   onBack,
+  backLabel = "Back to feeds",
   saving,
   dirty,
   saveError,
@@ -256,7 +258,7 @@ export default function RuleEditor({
   return (
     <section className="editor-panel" ref={editorTopRef}>
       <div className="editor-nav">
-        <BackButton onClick={onBack} />
+        <BackButton label={backLabel} onClick={onBack} />
       </div>
 
       <div className="editor-header">
@@ -447,7 +449,7 @@ export default function RuleEditor({
               Add Rule
             </button>
             <button type="button" className="ghost-button" onClick={onBack}>
-              Home
+              {backLabel}
             </button>
             <button type="button" className="ghost-button" onClick={handleBackToTop}>
               Back to Top

@@ -6,15 +6,18 @@ import {
   useRef,
   useState
 } from "react";
+import { Navigate, Route, Routes, matchPath, useLocation, useNavigate } from "react-router-dom";
 
 import {
   ApiError,
   applyDedupeEntries,
+  applySimilarEntries,
   fetchDedupeAudit,
   fetchDedupePreview,
   fetchFeed,
   fetchFeeds,
   fetchStarredEntries,
+  fetchSimilarPreview,
   refreshAllFeeds,
   refreshFeed,
   saveFeedRules,
@@ -24,13 +27,15 @@ import {
   type ClientSession
 } from "./api";
 import DedupeReview from "./components/DedupeReview";
+import AppShell from "./components/AppShell";
+import BackButton from "./components/BackButton";
 import FeedSidebar from "./components/FeedSidebar";
 import FailedFeedsPage from "./components/FailedFeedsPage";
 import LoginScreen from "./components/LoginScreen";
+import OverviewPage from "./components/OverviewPage";
 import RuleEditor from "./components/RuleEditor";
+import SimilarArticlesPage from "./components/SimilarArticlesPage";
 import StarredQueue from "./components/StarredQueue";
-import SummaryCards from "./components/SummaryCards";
-import ThemeToggle from "./components/ThemeToggle";
 import {
   compileRuleText,
   countRules,
@@ -44,6 +49,7 @@ import {
   type RuleDraft
 } from "../shared/miniflux";
 import type { DedupeAuditRun, DedupePreview } from "../shared/dedupe";
+import type { SimilarPreview } from "../shared/similar";
 
 type RuleTab = "block" | "allow";
 
@@ -66,9 +72,9 @@ interface PendingSuggestedRule {
 const SESSION_STORAGE_KEY = "flux-filters-session";
 const LEGACY_SESSION_STORAGE_KEY = "flux-filters-session-storage";
 const THEME_STORAGE_KEY = "flux-filters-theme";
+const SIMILAR_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
 type ThemeMode = "dark" | "light";
-type AppView = "dashboard" | "feed" | "failed-feeds" | "dedupe";
 
 function readSavedSession(): SavedSession | null {
   const raw =
@@ -152,33 +158,9 @@ function scrollToStarredEntry(entryId: number) {
       return;
     }
 
-    const scrollParent = target.closest<HTMLElement>(".starred-list");
-
-    if (scrollParent) {
-      const parentRect = scrollParent.getBoundingClientRect();
-      const targetRect = target.getBoundingClientRect();
-      const targetOffset =
-        scrollParent.scrollTop +
-        targetRect.top -
-        parentRect.top -
-        scrollParent.clientHeight / 2 +
-        targetRect.height / 2;
-
-      scrollParent.scrollTo({
-        behavior: "smooth",
-        top: Math.max(0, targetOffset)
-      });
-
-      scrollParent.scrollIntoView({
-        behavior: "smooth",
-        block: "center"
-      });
-      return;
-    }
-
     target.scrollIntoView({
       behavior: "smooth",
-      block: "center"
+      block: "start"
     });
   }
 
@@ -193,6 +175,8 @@ function scrollToPageTop() {
 }
 
 export default function App() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [session, setSession] = useState<SavedSession | null>(() => readSavedSession());
   const [theme, setTheme] = useState<ThemeMode>(() => readSavedTheme());
   const [feeds, setFeeds] = useState<MinifluxFeed[]>([]);
@@ -200,8 +184,8 @@ export default function App() {
   const [starredTotal, setStarredTotal] = useState(0);
   const [dedupePreview, setDedupePreview] = useState<DedupePreview | null>(null);
   const [dedupeAuditRuns, setDedupeAuditRuns] = useState<DedupeAuditRun[]>([]);
+  const [similarPreview, setSimilarPreview] = useState<SimilarPreview | null>(null);
   const [selectedFeedId, setSelectedFeedId] = useState<number | null>(null);
-  const [appView, setAppView] = useState<AppView>("dashboard");
   const [draftState, setDraftState] = useState<DraftState>(() => createDraftState(null));
   const [pendingSuggestedRule, setPendingSuggestedRule] = useState<PendingSuggestedRule | null>(null);
   const returnToStarredEntryId = useRef<number | null>(null);
@@ -211,13 +195,17 @@ export default function App() {
   const [loadingStarred, setLoadingStarred] = useState(false);
   const [loadingDedupe, setLoadingDedupe] = useState(false);
   const [loadingDedupeAudit, setLoadingDedupeAudit] = useState(false);
+  const [loadingSimilar, setLoadingSimilar] = useState(false);
   const [loadingSelectedFeed, setLoadingSelectedFeed] = useState(false);
   const [applyingDedupe, setApplyingDedupe] = useState(false);
+  const [applyingSimilar, setApplyingSimilar] = useState(false);
   const [restoringDedupeEntryIds, setRestoringDedupeEntryIds] = useState<number[]>([]);
   const [sessionError, setSessionError] = useState("");
   const [starredError, setStarredError] = useState("");
   const [dedupeError, setDedupeError] = useState("");
   const [dedupeMessage, setDedupeMessage] = useState("");
+  const [similarError, setSimilarError] = useState("");
+  const [similarMessage, setSimilarMessage] = useState("");
   const [failedFeedsMessage, setFailedFeedsMessage] = useState("");
   const [saveError, setSaveError] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
@@ -225,6 +213,16 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [onlyWithRules, setOnlyWithRules] = useState(false);
   const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    const match = matchPath("/feeds/:feedId", location.pathname);
+    if (!match) {
+      return;
+    }
+
+    const routeFeedId = Number(match.params.feedId);
+    setSelectedFeedId(Number.isInteger(routeFeedId) && routeFeedId > 0 ? routeFeedId : null);
+  }, [location.pathname]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -276,6 +274,105 @@ export default function App() {
     }
 
     void loadFeeds();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || location.pathname !== "/duplicates" || dedupePreview) {
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingDedupe(true);
+    setDedupeError("");
+
+    void fetchDedupePreview(session, 7)
+      .then((preview) => {
+        if (!cancelled) {
+          setDedupePreview(preview);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setDedupeError(error instanceof Error ? error.message : "Unable to find duplicate articles.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingDedupe(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dedupePreview, location.pathname, session]);
+
+  useEffect(() => {
+    if (!session) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function runScheduledSimilarScan() {
+      setLoadingSimilar(true);
+      setSimilarError("");
+
+      try {
+        const preview = await fetchSimilarPreview(session, 7);
+        if (!cancelled) {
+          setSimilarPreview(preview);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setSimilarError(error instanceof Error ? error.message : "Unable to scan for similar articles.");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingSimilar(false);
+        }
+      }
+    }
+
+    void runScheduledSimilarScan();
+    const intervalId = window.setInterval(() => {
+      void runScheduledSimilarScan();
+    }, SIMILAR_SCAN_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) {
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingDedupeAudit(true);
+
+    void fetchDedupeAudit(session, 7)
+      .then((audit) => {
+        if (!cancelled) {
+          setDedupeAuditRuns(audit.runs);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setDedupeError(error instanceof Error ? error.message : "Unable to load filter history.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingDedupeAudit(false);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -476,6 +573,7 @@ export default function App() {
 
       writeSavedSession(nextSession);
       setSession(nextSession);
+      navigate(location.pathname === "/" ? "/" : location.pathname, { replace: true });
     } catch (error) {
       setSessionError(error instanceof Error ? error.message : "Unable to connect to Miniflux.");
     } finally {
@@ -491,12 +589,16 @@ export default function App() {
     setStarredTotal(0);
     setDedupePreview(null);
     setDedupeAuditRuns([]);
+    setSimilarPreview(null);
     setSelectedFeedId(null);
     setSessionError("");
     setStarredError("");
     setDedupeError("");
     setDedupeMessage("");
+    setSimilarError("");
+    setSimilarMessage("");
     returnToStarredEntryId.current = null;
+    navigate("/", { replace: true });
   }
 
   function handleChangeRules(tab: RuleTab, rules: RuleDraft[]) {
@@ -518,53 +620,32 @@ export default function App() {
   function handleSelectFeed(feedId: number) {
     returnToStarredEntryId.current = null;
     setSelectedFeedId(feedId);
-    setAppView("feed");
+    navigate(`/feeds/${feedId}`);
     scrollToPageTop();
   }
 
   function handleShowDashboard() {
-    setAppView("dashboard");
+    navigate("/");
     setSaveError("");
     setSaveMessage("");
     setFailedFeedsMessage("");
     scrollToPageTop();
-  }
-
-  function handleShowFailedFeeds() {
-    returnToStarredEntryId.current = null;
-    setAppView("failed-feeds");
-    setSaveError("");
-    setSaveMessage("");
-    setFailedFeedsMessage("");
-    scrollToPageTop();
-  }
-
-  function handleShowDedupe() {
-    returnToStarredEntryId.current = null;
-    setAppView("dedupe");
-    setSaveError("");
-    setSaveMessage("");
-    setFailedFeedsMessage("");
-    setDedupeError("");
-    setDedupeMessage("");
-    scrollToPageTop();
-
-    void handleRefreshDedupeAudit();
   }
 
   function handleBackToDashboard() {
     const targetEntryId = returnToStarredEntryId.current;
 
-    setAppView("dashboard");
     setSaveError("");
     setSaveMessage("");
     returnToStarredEntryId.current = null;
 
     if (targetEntryId) {
+      navigate("/review");
       scrollToStarredEntry(targetEntryId);
       return;
     }
 
+    navigate("/feeds");
     scrollToPageTop();
   }
 
@@ -732,7 +813,7 @@ export default function App() {
     try {
       const result = await applyDedupeEntries(session, dedupePreview.markReadEntryIds);
       setDedupeMessage(
-        `Marked ${result.markedReadCount} filtered ${
+        `Marked ${result.markedReadCount} duplicate ${
           result.markedReadCount === 1 ? "article" : "articles"
         } as read.`
       );
@@ -740,9 +821,49 @@ export default function App() {
       setDedupePreview(refreshedPreview);
       await handleRefreshDedupeAudit();
     } catch (error) {
-      setDedupeError(error instanceof Error ? error.message : "Unable to mark filtered entries as read.");
+      setDedupeError(error instanceof Error ? error.message : "Unable to mark duplicate entries as read.");
     } finally {
       setApplyingDedupe(false);
+    }
+  }
+
+  async function handleRefreshSimilarPreview() {
+    if (!session) {
+      return;
+    }
+
+    setLoadingSimilar(true);
+    setSimilarError("");
+    setSimilarMessage("");
+
+    try {
+      setSimilarPreview(await fetchSimilarPreview(session, 7, true));
+    } catch (error) {
+      setSimilarError(error instanceof Error ? error.message : "Unable to scan for similar articles.");
+    } finally {
+      setLoadingSimilar(false);
+    }
+  }
+
+  async function handleApplySimilar(entryIds: number[]) {
+    if (!session || entryIds.length === 0) {
+      return;
+    }
+
+    setApplyingSimilar(true);
+    setSimilarError("");
+    setSimilarMessage("");
+
+    try {
+      const result = await applySimilarEntries(session, entryIds);
+      setSimilarMessage(
+        `Marked ${result.markedReadCount} similar ${result.markedReadCount === 1 ? "article" : "articles"} as read.`
+      );
+      setSimilarPreview(result.preview);
+    } catch (error) {
+      setSimilarError(error instanceof Error ? error.message : "Unable to mark similar articles as read.");
+    } finally {
+      setApplyingSimilar(false);
     }
   }
 
@@ -780,7 +901,7 @@ export default function App() {
     }
 
     returnToStarredEntryId.current = entry.id;
-    setAppView("feed");
+    navigate(`/feeds/${entry.feed_id}`);
 
     if (selectedFeedId === entry.feed_id && draftState.feedId === entry.feed_id && !loadingSelectedFeed) {
       setDraftState((current) => ({
@@ -833,150 +954,176 @@ export default function App() {
     );
   }
 
+  const recentFilteredCount = dedupeAuditRuns.reduce(
+    (total, run) => total + run.markedReadCount,
+    0
+  );
+
   return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="app-header__brand">
-          <div className="brand-mark app-header__brand-mark" aria-hidden="true">
-            m
-          </div>
-          <h1>Flux Filters</h1>
-          <p className="subtle">
-            Signed in as <strong>{session.username}</strong> to {session.serverUrl} on Miniflux{" "}
-            {session.version}.
-          </p>
-        </div>
+    <AppShell
+      username={session.username}
+      serverUrl={session.serverUrl}
+      version={session.version}
+      starredCount={starredTotal}
+      failedCount={failedFeeds.length}
+      theme={theme}
+      loadingFeeds={loadingFeeds}
+      onThemeChange={setTheme}
+      onRefresh={() => void handleRefreshFeeds()}
+      onLogout={handleLogout}
+    >
+      {sessionError ? <div className="form-error global-message">{sessionError}</div> : null}
 
-        <div className="app-header__actions">
-          <ThemeToggle theme={theme} onChange={setTheme} />
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={handleShowDedupe}
-          >
-            Filters
-          </button>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={handleShowFailedFeeds}
-          >
-            Failed Feeds ({failedFeeds.length})
-          </button>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => void handleRefreshFeeds()}
-            disabled={loadingFeeds}
-          >
-            {loadingFeeds ? "Refreshing…" : "Refresh"}
-          </button>
-          <button type="button" className="ghost-button" onClick={handleLogout}>
-            Logout
-          </button>
-        </div>
-      </header>
-
-      {sessionError ? <div className="form-error">{sessionError}</div> : null}
-
-      {appView === "dashboard" ? (
-        <>
-          <SummaryCards
-            totalFeeds={feeds.length}
-            feedsWithRules={feedsWithRules}
-            failedFeeds={failedFeeds.length}
-            totalBlockRules={totalBlockRules}
-            totalAllowRules={totalAllowRules}
-            onShowFailedFeeds={handleShowFailedFeeds}
-          />
-
-          <StarredQueue
-            entries={starredEntries}
-            total={starredTotal}
-            loading={loadingStarred}
-            error={starredError}
-            minifluxServerUrl={session.serverUrl}
-            onRefresh={handleRefreshStarred}
-            onAddRule={handleAddSuggestedRule}
-            onAddRules={handleAddSuggestedRules}
-            onUnstar={handleUnstarEntry}
-          />
-
-          <main className="workspace workspace--dashboard">
-            <FeedSidebar
-              feeds={filteredFeeds}
-              selectedFeedId={selectedFeedId}
-              search={search}
-              onSearchChange={setSearch}
-              onlyWithRules={onlyWithRules}
-              onOnlyWithRulesChange={setOnlyWithRules}
-              onSelectFeed={handleSelectFeed}
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <OverviewPage
+              totalFeeds={feeds.length}
+              feedsWithRules={feedsWithRules}
+              failedFeeds={failedFeeds.length}
+              starredEntries={starredTotal}
+              filteredArticles={recentFilteredCount}
+              totalBlockRules={totalBlockRules}
+              totalAllowRules={totalAllowRules}
             />
-          </main>
-        </>
-      ) : appView === "dedupe" ? (
-        <main className="workspace workspace--dashboard">
-          <DedupeReview
-            preview={dedupePreview}
-            auditRuns={dedupeAuditRuns}
-            loading={loadingDedupe}
-            loadingAudit={loadingDedupeAudit}
-            applying={applyingDedupe}
-            restoringEntryIds={restoringDedupeEntryIds}
-            error={dedupeError}
-            message={dedupeMessage}
-            onBack={handleShowDashboard}
-            onPreview={handleRefreshDedupePreview}
-            onApply={handleApplyDedupe}
-            onRestoreEntries={handleRestoreDedupeEntries}
-          />
-        </main>
-      ) : appView === "failed-feeds" ? (
-        <main className="workspace workspace--dashboard">
-          <FailedFeedsPage
-            feeds={failedFeeds}
-            minifluxServerUrl={session.serverUrl}
-            loading={loadingFeeds}
-            refreshMessage={failedFeedsMessage}
-            onBack={handleShowDashboard}
-            onRefreshFeeds={() => void handleRefreshFailedFeeds()}
-            onSelectFeed={handleSelectFeed}
-          />
-        </main>
-      ) : (
-        <main className="workspace workspace--feed">
-          <section className="workspace__content">
-            {loadingFeeds ? <div className="empty-state">Loading Feeds…</div> : null}
-
-            {!loadingFeeds && loadingSelectedFeed ? (
-              <div className="empty-state">Loading Feed Rules…</div>
-            ) : null}
-
-            {!loadingFeeds && !loadingSelectedFeed && selectedFeed ? (
-              <RuleEditor
-                feed={selectedFeed}
-                minifluxServerUrl={session.serverUrl}
-                activeTab={activeTab}
-                onTabChange={setActiveTab}
-                blockRules={draftState.blockRules}
-                allowRules={draftState.allowRules}
-                onChangeRules={handleChangeRules}
-                onSave={handleSave}
-                onReset={handleReset}
-                onBack={handleBackToDashboard}
-                saving={saving}
-                dirty={dirty}
-                saveError={saveError}
-                saveMessage={saveMessage}
+          }
+        />
+        <Route
+          path="/feeds"
+          element={
+            <div className="page-stack page-enter">
+              <BackButton label="Back to overview" onClick={handleShowDashboard} />
+              <header className="page-heading">
+                <div>
+                  <p className="eyebrow">Your subscriptions</p>
+                  <h1>Feed library</h1>
+                  <p className="page-intro">Find a feed, inspect its rule order, and refine what reaches your reading list.</p>
+                </div>
+                <span className="page-number">{feeds.length.toString().padStart(2, "0")}</span>
+              </header>
+              <FeedSidebar
+                feeds={filteredFeeds}
+                selectedFeedId={selectedFeedId}
+                search={search}
+                onSearchChange={setSearch}
+                onlyWithRules={onlyWithRules}
+                onOnlyWithRulesChange={setOnlyWithRules}
+                onSelectFeed={handleSelectFeed}
               />
-            ) : null}
-
-            {!loadingFeeds && !selectedFeed ? (
-              <div className="empty-state">Select a Feed to Inspect Its Rules.</div>
-            ) : null}
-          </section>
-        </main>
-      )}
-    </div>
+            </div>
+          }
+        />
+        <Route
+          path="/feeds/:feedId"
+          element={
+            <div className="page-stack page-enter">
+              {loadingFeeds || loadingSelectedFeed ? <div className="empty-state">Loading Feed Rules…</div> : null}
+              {!loadingFeeds && !loadingSelectedFeed && selectedFeed ? (
+                <RuleEditor
+                  feed={selectedFeed}
+                  minifluxServerUrl={session.serverUrl}
+                  activeTab={activeTab}
+                  onTabChange={setActiveTab}
+                  blockRules={draftState.blockRules}
+                  allowRules={draftState.allowRules}
+                  onChangeRules={handleChangeRules}
+                  onSave={handleSave}
+                  onReset={handleReset}
+                  onBack={handleBackToDashboard}
+                  backLabel={returnToStarredEntryId.current ? "Back to review queue" : "Back to feeds"}
+                  saving={saving}
+                  dirty={dirty}
+                  saveError={saveError}
+                  saveMessage={saveMessage}
+                />
+              ) : null}
+              {!loadingFeeds && !loadingSelectedFeed && !selectedFeed ? (
+                <div className="empty-state empty-state--large">
+                  <strong>Feed not found.</strong>
+                  <span>This feed may have been removed or the address may be incorrect.</span>
+                  <button type="button" className="ghost-button" onClick={() => navigate("/feeds")}>Return to feeds</button>
+                </div>
+              ) : null}
+            </div>
+          }
+        />
+        <Route
+          path="/review"
+          element={
+            <div className="page-stack page-enter">
+              <BackButton label="Back to overview" onClick={handleShowDashboard} />
+              <StarredQueue
+                entries={starredEntries}
+                total={starredTotal}
+                loading={loadingStarred}
+                error={starredError}
+                minifluxServerUrl={session.serverUrl}
+                onRefresh={handleRefreshStarred}
+                onAddRule={handleAddSuggestedRule}
+                onAddRules={handleAddSuggestedRules}
+                onUnstar={handleUnstarEntry}
+              />
+            </div>
+          }
+        />
+        <Route
+          path="/duplicates"
+          element={
+            <div className="page-stack page-enter">
+              <BackButton label="Back to overview" onClick={handleShowDashboard} />
+              <DedupeReview
+                preview={dedupePreview}
+                auditRuns={dedupeAuditRuns}
+                loading={loadingDedupe}
+                loadingAudit={loadingDedupeAudit}
+                applying={applyingDedupe}
+                restoringEntryIds={restoringDedupeEntryIds}
+                error={dedupeError}
+                message={dedupeMessage}
+                onPreview={handleRefreshDedupePreview}
+                onApply={handleApplyDedupe}
+                onRestoreEntries={handleRestoreDedupeEntries}
+              />
+            </div>
+          }
+        />
+        <Route
+          path="/similar"
+          element={
+            <div className="page-stack page-enter">
+              <BackButton label="Back to overview" onClick={handleShowDashboard} />
+              <SimilarArticlesPage
+                preview={similarPreview}
+                loading={loadingSimilar}
+                applying={applyingSimilar}
+                error={similarError}
+                message={similarMessage}
+                onPreview={handleRefreshSimilarPreview}
+                onApply={handleApplySimilar}
+              />
+            </div>
+          }
+        />
+        <Route path="/filtered" element={<Navigate to="/duplicates" replace />} />
+        <Route
+          path="/failed-feeds"
+          element={
+            <div className="page-stack page-enter">
+              <BackButton label="Back to overview" onClick={handleShowDashboard} />
+              <FailedFeedsPage
+                feeds={failedFeeds}
+                minifluxServerUrl={session.serverUrl}
+                loading={loadingFeeds}
+                refreshMessage={failedFeedsMessage}
+                onRefreshFeeds={() => void handleRefreshFailedFeeds()}
+                onSelectFeed={handleSelectFeed}
+              />
+            </div>
+          }
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
   );
 }
