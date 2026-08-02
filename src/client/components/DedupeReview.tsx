@@ -3,7 +3,6 @@ import type {
   DedupeEntrySummary,
   DedupePreview
 } from "../../shared/dedupe";
-import BackButton from "./BackButton";
 
 interface DedupeReviewProps {
   preview: DedupePreview | null;
@@ -14,7 +13,6 @@ interface DedupeReviewProps {
   restoringEntryIds: number[];
   error: string;
   message: string;
-  onBack: () => void;
   onPreview: () => Promise<void>;
   onApply: () => Promise<void>;
   onRestoreEntries: (entryIds: number[]) => Promise<void>;
@@ -45,7 +43,6 @@ export default function DedupeReview({
   restoringEntryIds,
   error,
   message,
-  onBack,
   onPreview,
   onApply,
   onRestoreEntries
@@ -57,17 +54,16 @@ export default function DedupeReview({
     <section className="dedupe-panel">
       <div className="panel-heading">
         <div>
-          <BackButton onClick={onBack} />
-          <p className="eyebrow">Recent Filter Review</p>
-          <h2>Filtered Articles</h2>
+          <p className="eyebrow">Exact title and URL matching</p>
+          <h2>Duplicate Articles</h2>
           <p>
-            Flux Filters checks read and unread articles from the last 7 days, keeps the oldest
-            article with the same normalised URL or title, and marks newer unread duplicates as read.
+            Flux Filters checks stored articles from the last 7 days, keeps the oldest article with
+            the same normalised URL or title unchanged, and marks newer unread copies as read.
           </p>
         </div>
         <div className="panel-heading__actions">
           <button type="button" className="ghost-button" onClick={() => void onPreview()} disabled={loading || applying}>
-            {loading ? "Checking…" : "Refresh Preview"}
+            {loading ? "Checking…" : "Find Duplicates"}
           </button>
           <button
             type="button"
@@ -75,7 +71,7 @@ export default function DedupeReview({
             onClick={() => void onApply()}
             disabled={loading || applying || markReadCount === 0}
           >
-            {applying ? "Marking as Read…" : `Mark ${markReadCount} as Read`}
+            {applying ? "Marking as Read…" : `Mark ${markReadCount} Newer as Read`}
           </button>
         </div>
       </div>
@@ -84,7 +80,7 @@ export default function DedupeReview({
       {message ? <div className="form-success">{message}</div> : null}
 
       {!preview && !loading ? (
-        <div className="empty-state">Run a Preview to Find Recent Filter Candidates.</div>
+        <div className="empty-state">Find exact title or URL duplicates from the last 7 days.</div>
       ) : null}
 
       {loading && !preview ? <div className="empty-state">Checking Recent Articles…</div> : null}
@@ -124,7 +120,7 @@ export default function DedupeReview({
 
                   {group.duplicates.map((entry) => (
                     <div className="dedupe-entry" key={entry.id}>
-                      <span className="dedupe-entry__label">Mark Read</span>
+                      <span className="dedupe-entry__label">{entry.status === "unread" ? "Will mark read" : "Already read"}</span>
                       <EntrySummary entry={entry} />
                     </div>
                   ))}
@@ -139,7 +135,7 @@ export default function DedupeReview({
         <div className="dedupe-history__header">
           <div>
             <p className="eyebrow">Last 7 Days</p>
-            <h2>Marked Read by Dedupe</h2>
+            <h2>Duplicate Actions</h2>
             <p>Review automatic and manual dedupe actions, then restore any false positives to unread.</p>
           </div>
           {loadingAudit ? <span className="pill">Loading History</span> : null}
@@ -217,7 +213,7 @@ function EntrySummary({ entry }: { entry: DedupeEntrySummary }) {
         </a>
       </h3>
       <p>
-        {entry.feedTitle} | {formatDate(entry.publishedAt)}
+        {entry.feedTitle} | {entry.categoryTitle} | {formatDate(entry.publishedAt)}
       </p>
     </div>
   );
@@ -230,6 +226,10 @@ function formatStageLabel(stage: string): string {
 
   if (stage === "title") {
     return "Title";
+  }
+
+  if (stage === "url-and-title") {
+    return "URL or Title";
   }
 
   return "Legacy Match";

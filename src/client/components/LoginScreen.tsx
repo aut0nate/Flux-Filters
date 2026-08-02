@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ArrowRight, Eye, EyeOff, KeyRound, Rss } from "lucide-react";
 
 import ThemeToggle from "./ThemeToggle";
 
@@ -33,22 +34,36 @@ export default function LoginScreen({
 
   return (
     <div className="login-shell">
-      <div className="login-glow" />
+      <div className="login-atmosphere" aria-hidden="true" />
+      <section className="login-editorial" aria-label="Flux Filters introduction">
+        <div className="login-editorial__brand">
+          <span className="brand-monogram brand-monogram--large" aria-hidden="true">F</span>
+          <span>Flux Filters</span>
+        </div>
+        <div className="login-editorial__copy">
+          <p className="eyebrow">A quieter reading list</p>
+          <h1>Keep the signal.<br />Filter the noise.</h1>
+          <p>Shape precise Miniflux rules from the articles you read, without losing sight of how those rules work.</p>
+        </div>
+        <p className="login-editorial__note">Built for deliberate readers.</p>
+      </section>
+
       <form className="login-card" onSubmit={handleSubmit}>
         <div className="login-card__topbar">
+          <span className="login-card__edition">Personal workspace</span>
           <ThemeToggle theme={theme} onChange={onThemeChange} />
         </div>
 
-        <div className="brand-mark">m</div>
         <div className="login-copy">
-          <h1>Login to your server</h1>
-          <p>Connect directly to Miniflux with your API token. Nothing is stored on the server.</p>
+          <p className="eyebrow">Welcome back</p>
+          <h2>Connect to Miniflux</h2>
+          <p>Your credentials are used to connect directly to your server.</p>
         </div>
 
         <label className="field">
           <span>Server address</span>
           <div className="field__input">
-            <span className="field__icon">⌂</span>
+            <Rss className="field__icon" aria-hidden="true" />
             <input
               type="url"
               inputMode="url"
@@ -63,7 +78,7 @@ export default function LoginScreen({
         <label className="field">
           <span>API token</span>
           <div className="field__input">
-            <span className="field__icon">⌘</span>
+            <KeyRound className="field__icon" aria-hidden="true" />
             <input
               type={showToken ? "text" : "password"}
               required
@@ -75,8 +90,9 @@ export default function LoginScreen({
               type="button"
               className="field__toggle"
               onClick={() => setShowToken((value) => !value)}
+              aria-label={showToken ? "Hide API token" : "Show API token"}
             >
-              {showToken ? "Hide" : "Show"}
+              {showToken ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
             </button>
           </div>
         </label>
@@ -84,11 +100,12 @@ export default function LoginScreen({
         {error ? <div className="form-error">{error}</div> : null}
 
         <button className="login-submit" type="submit" disabled={loading}>
-          {loading ? "Checking…" : "Login"}
+          <span>{loading ? "Checking…" : "Open workspace"}</span>
+          {!loading ? <ArrowRight aria-hidden="true" /> : null}
         </button>
 
         <p className="login-footnote">
-          Need more info?{" "}
+          Need an API token?{" "}
           <a href="https://miniflux.app/" target="_blank" rel="noreferrer">
             Go to Miniflux official website
           </a>

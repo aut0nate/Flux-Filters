@@ -1,4 +1,5 @@
 import type { DedupeAuditRun, DedupePreview } from "../shared/dedupe";
+import type { SimilarPreview } from "../shared/similar";
 import type { MinifluxEntriesResponse, MinifluxFeed, MinifluxUser } from "../shared/miniflux";
 
 export interface ClientSession {
@@ -185,6 +186,38 @@ export async function markDedupeEntriesUnread(
   });
 
   return parseResponse<{ markedUnreadCount: number; entryIds: number[] }>(response);
+}
+
+export async function fetchSimilarPreview(
+  session: ClientSession,
+  windowDays = 7,
+  refresh = false
+): Promise<SimilarPreview> {
+  const params = new URLSearchParams({ windowDays: String(windowDays) });
+  if (refresh) {
+    params.set("refresh", "true");
+  }
+  const response = await fetch(`/api/similar/preview?${params.toString()}`, {
+    headers: withSessionHeaders(session)
+  });
+
+  return parseResponse<SimilarPreview>(response);
+}
+
+export async function applySimilarEntries(
+  session: ClientSession,
+  entryIds: number[]
+): Promise<{ markedReadCount: number; entryIds: number[]; preview: SimilarPreview }> {
+  const response = await fetch("/api/similar/apply", {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      ...withSessionHeaders(session)
+    },
+    body: JSON.stringify({ entryIds })
+  });
+
+  return parseResponse<{ markedReadCount: number; entryIds: number[]; preview: SimilarPreview }>(response);
 }
 
 export async function saveFeedRules(

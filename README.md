@@ -63,6 +63,9 @@ DEDUPE_INTERVAL_MINUTES=30
 DEDUPE_WINDOW_DAYS=7
 DEDUPE_AUDIT_PATH=/data/dedupe-audit.jsonl
 DEDUPE_WEBHOOK_ENABLED=false
+SIMILAR_ARTICLES_SCAN_ENABLED=true
+SIMILAR_SCAN_INTERVAL_MINUTES=60
+SIMILAR_SCAN_WINDOW_DAYS=7
 MINIFLUX_BASE_URL=
 MINIFLUX_API_TOKEN=
 MINIFLUX_WEBHOOK_SECRET=
@@ -84,8 +87,11 @@ Environment notes:
 - `DEDUPE_WINDOW_DAYS` - how far back read and unread entries are compared. The intended value is `7`.
 - `DEDUPE_AUDIT_PATH` - where Flux Filters stores the JSONL audit log of marked-read duplicate groups.
 - `DEDUPE_WEBHOOK_ENABLED` - set to `true` to let signed Miniflux `new_entries` webhooks trigger dedupe as soon as new articles are fetched.
-- `MINIFLUX_BASE_URL` - Miniflux server URL used by the automatic dedupe job.
-- `MINIFLUX_API_TOKEN` - Miniflux API token used by the automatic dedupe job. Keep this only in `.env` on the server.
+- `SIMILAR_ARTICLES_SCAN_ENABLED` - enables the read-only background similar-article scan. It defaults to `true` when server-side Miniflux credentials are available.
+- `SIMILAR_SCAN_INTERVAL_MINUTES` - how often the server refreshes the similar-article cache. The default is `60`.
+- `SIMILAR_SCAN_WINDOW_DAYS` - how far back the similar-title scan checks stored articles. The default is `7`.
+- `MINIFLUX_BASE_URL` - Miniflux server URL used by the automatic dedupe and similar-article jobs.
+- `MINIFLUX_API_TOKEN` - Miniflux API token used by the automatic dedupe and similar-article jobs. Keep this only in `.env` on the server.
 - `MINIFLUX_WEBHOOK_SECRET` - Miniflux webhook signing secret. Keep this only in `.env` on the server and set the same secret in Miniflux.
 - `FAILED_FEEDS_NOTIFICATION_ENABLED` - set to `true` to send ntfy alerts when Miniflux reports failed feeds.
 - `FAILED_FEEDS_NOTIFICATION_TIME` - local time for the daily failed-feed digest. The default is `07:00`.
@@ -190,6 +196,9 @@ For most Docker-based deployments:
    DEDUPE_WINDOW_DAYS=7
    DEDUPE_AUDIT_PATH=/data/dedupe-audit.jsonl
    DEDUPE_WEBHOOK_ENABLED=true
+   SIMILAR_ARTICLES_SCAN_ENABLED=true
+   SIMILAR_SCAN_INTERVAL_MINUTES=60
+   SIMILAR_SCAN_WINDOW_DAYS=7
    MINIFLUX_BASE_URL=https://<your-miniflux-host>
    MINIFLUX_API_TOKEN=<server-side-miniflux-token>
    MINIFLUX_WEBHOOK_SECRET=<miniflux-webhook-secret>

@@ -1,12 +1,10 @@
 import type { MinifluxFeed } from "../../shared/miniflux";
-import BackButton from "./BackButton";
 
 interface FailedFeedsPageProps {
   feeds: MinifluxFeed[];
   minifluxServerUrl: string;
   loading: boolean;
   refreshMessage: string;
-  onBack: () => void;
   onRefreshFeeds: () => void;
   onSelectFeed: (feedId: number) => void;
 }
@@ -53,7 +51,6 @@ export default function FailedFeedsPage({
   minifluxServerUrl,
   loading,
   refreshMessage,
-  onBack,
   onRefreshFeeds,
   onSelectFeed
 }: FailedFeedsPageProps) {
@@ -61,7 +58,6 @@ export default function FailedFeedsPage({
     <section className="failed-feeds-panel">
       <div className="failed-feeds-panel__header">
         <div>
-          <BackButton onClick={onBack} />
           <p className="eyebrow">Feed Health</p>
           <h2>Failed Feeds</h2>
           <p className="subtle">

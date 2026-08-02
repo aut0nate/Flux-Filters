@@ -1,11 +1,12 @@
 import type { MinifluxEntry } from "./miniflux.js";
 
-export type DedupeMatchStage = "url" | "title";
+export type DedupeMatchStage = "url" | "title" | "url-and-title";
 
 export interface DedupeEntrySummary {
   id: number;
   feedId: number;
   feedTitle: string;
+  categoryTitle: string;
   title: string;
   url: string;
   publishedAt: string;
@@ -104,29 +105,15 @@ export function createDedupePreview(
   const windowDays = options.windowDays ?? DEFAULT_WINDOW_DAYS;
   const dedupeEntries = entries.filter(isDedupeEligibleEntry).sort(compareEntriesOldestFirst);
   const unreadEntries = dedupeEntries.filter((entry) => entry.status === "unread");
-  const consumedEntryIds = new Set<number>();
-  const groups: DedupeGroup[] = [];
+  const groups = createExactGroups(dedupeEntries);
 
-  groups.push(
-    ...createExactGroups(
-      dedupeEntries,
-      "url",
-      (entry) => normaliseEntryUrl(entry.url),
-      "Same normalised URL",
-      consumedEntryIds
+  const markReadEntryIds = [
+    ...new Set(
+      groups.flatMap((group) =>
+        group.duplicates.filter((entry) => entry.status === "unread").map((entry) => entry.id)
+      )
     )
-  );
-  groups.push(
-    ...createExactGroups(
-      dedupeEntries,
-      "title",
-      (entry) => normaliseEntryTitle(entry.title),
-      "Same normalised title",
-      consumedEntryIds
-    )
-  );
-
-  const markReadEntryIds = [...new Set(groups.flatMap((group) => group.duplicates.map((entry) => entry.id)))];
+  ];
 
   return {
     generatedAt: new Date().toISOString(),
@@ -146,73 +133,103 @@ export function isDedupeEligibleEntry(entry: MinifluxEntry): boolean {
   return !isExcludedDedupeCategory(entry.feed?.category?.title);
 }
 
-function createExactGroups(
-  entries: MinifluxEntry[],
-  stage: Extract<DedupeMatchStage, "url" | "title">,
-  getKey: (entry: MinifluxEntry) => string,
-  reason: string,
-  consumedEntryIds: Set<number>
-): DedupeGroup[] {
-  const groupedEntries = new Map<string, MinifluxEntry[]>();
+function createExactGroups(entries: MinifluxEntry[]): DedupeGroup[] {
+  const parents = new Map(entries.map((entry) => [entry.id, entry.id]));
+  const firstByUrl = new Map<string, number>();
+  const firstByTitle = new Map<string, number>();
+
+  function find(entryId: number): number {
+    const parent = parents.get(entryId) ?? entryId;
+    if (parent === entryId) {
+      return entryId;
+    }
+    const root = find(parent);
+    parents.set(entryId, root);
+    return root;
+  }
+
+  function union(leftId: number, rightId: number) {
+    const leftRoot = find(leftId);
+    const rightRoot = find(rightId);
+    if (leftRoot !== rightRoot) {
+      parents.set(rightRoot, leftRoot);
+    }
+  }
 
   for (const entry of entries) {
-    if (consumedEntryIds.has(entry.id)) {
-      continue;
-    }
+    const urlKey = normaliseEntryUrl(entry.url);
+    const titleKey = normaliseEntryTitle(entry.title);
 
-    const key = getKey(entry);
-    if (!key) {
-      continue;
-    }
-
-    groupedEntries.set(key, [...(groupedEntries.get(key) ?? []), entry]);
-  }
-
-  return [...groupedEntries.entries()]
-    .filter(([, groupEntries]) => groupEntries.length > 1)
-    .flatMap(([key, groupEntries]) => {
-      const group = createGroup(stage, reason, key, 1, groupEntries);
-
-      if (!hasUnreadDuplicates(group)) {
-        return [];
+    if (urlKey) {
+      const existingId = firstByUrl.get(urlKey);
+      if (existingId) {
+        union(existingId, entry.id);
+      } else {
+        firstByUrl.set(urlKey, entry.id);
       }
+    }
 
-      consumeGroupDuplicates(groupEntries, consumedEntryIds);
-      return [group];
-    });
-}
-
-function createGroup(
-  stage: DedupeMatchStage,
-  reason: string,
-  key: string,
-  score: number,
-  entries: MinifluxEntry[]
-): DedupeGroup {
-  const sortedEntries = [...entries].sort(compareEntriesOldestFirst);
-  const [keeper, ...duplicates] = sortedEntries;
-  const unreadDuplicates = duplicates.filter((entry) => entry.status === "unread");
-
-  return {
-    id: `${stage}-${hashGroupKey(key)}-${keeper.id}`,
-    stage,
-    reason,
-    score,
-    keeper: summariseEntry(keeper),
-    duplicates: unreadDuplicates.map(summariseEntry)
-  };
-}
-
-function hasUnreadDuplicates(group: DedupeGroup): boolean {
-  return group.duplicates.length > 0;
-}
-
-function consumeGroupDuplicates(entries: MinifluxEntry[], consumedEntryIds: Set<number>): void {
-  const [, ...duplicates] = [...entries].sort(compareEntriesOldestFirst);
-
-  for (const entry of duplicates) {
-    consumedEntryIds.add(entry.id);
+    if (titleKey) {
+      const existingId = firstByTitle.get(titleKey);
+      if (existingId) {
+        union(existingId, entry.id);
+      } else {
+        firstByTitle.set(titleKey, entry.id);
+      }
+    }
   }
+
+  const groupsByRoot = new Map<number, MinifluxEntry[]>();
+  for (const entry of entries) {
+    const root = find(entry.id);
+    groupsByRoot.set(root, [...(groupsByRoot.get(root) ?? []), entry]);
+  }
+
+  return [...groupsByRoot.values()]
+    .filter((groupEntries) => groupEntries.length > 1)
+    .map((groupEntries) => {
+      const sortedEntries = [...groupEntries].sort(compareEntriesOldestFirst);
+      const [keeper, ...duplicates] = sortedEntries;
+      const urlCounts = countNormalisedValues(sortedEntries, (entry) => normaliseEntryUrl(entry.url));
+      const titleCounts = countNormalisedValues(sortedEntries, (entry) => normaliseEntryTitle(entry.title));
+      const hasUrlMatch = [...urlCounts.values()].some((count) => count > 1);
+      const hasTitleMatch = [...titleCounts.values()].some((count) => count > 1);
+      const stage: DedupeMatchStage = hasUrlMatch && hasTitleMatch
+        ? "url-and-title"
+        : hasUrlMatch
+          ? "url"
+          : "title";
+      const reason = stage === "url-and-title"
+        ? "Same normalised URL or title"
+        : stage === "url"
+          ? "Same normalised URL"
+          : "Same normalised title";
+      const key = sortedEntries.map((entry) => entry.id).join("-");
+
+      return {
+        id: `${stage}-${hashGroupKey(key)}-${keeper.id}`,
+        stage,
+        reason,
+        score: 1,
+        keeper: summariseEntry(keeper),
+        duplicates: duplicates.map(summariseEntry)
+      };
+    })
+    .sort((left, right) => Date.parse(right.keeper.publishedAt) - Date.parse(left.keeper.publishedAt));
+}
+
+function countNormalisedValues(
+  entries: MinifluxEntry[],
+  getValue: (entry: MinifluxEntry) => string
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const value = getValue(entry);
+    if (value) {
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    }
+  }
+  return counts;
 }
 
 export function summariseEntry(entry: MinifluxEntry): DedupeEntrySummary {
@@ -220,6 +237,7 @@ export function summariseEntry(entry: MinifluxEntry): DedupeEntrySummary {
     id: entry.id,
     feedId: entry.feed_id,
     feedTitle: entry.feed?.title ?? `Feed ${entry.feed_id}`,
+    categoryTitle: entry.feed?.category?.title ?? "Uncategorised",
     title: entry.title,
     url: entry.url,
     publishedAt: entry.published_at,
