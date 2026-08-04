@@ -75,6 +75,7 @@ interface SimilarScanJobConfig {
   enabled: boolean;
   intervalMinutes: number;
   windowDays: number;
+  categoryTitles: string[];
   session: SessionPayload | null;
 }
 
@@ -121,6 +122,14 @@ let activeSimilarScan: Promise<SimilarPreview> | null = null;
 let similarAutomaticScanEnabled = false;
 let similarScanIntervalMinutes = 60;
 let similarNextScanAt: string | null = null;
+
+const DEFAULT_SIMILAR_SCAN_CATEGORIES = [
+  "AI",
+  "Apple",
+  "Microsoft",
+  "Tech - Informative",
+  "Tech News"
+];
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -347,8 +356,20 @@ function getSimilarScanJobConfig(): SimilarScanJobConfig {
     enabled: process.env.SIMILAR_ARTICLES_SCAN_ENABLED !== "false",
     intervalMinutes: getPositiveIntegerEnv("SIMILAR_SCAN_INTERVAL_MINUTES", 60, 5, 1440),
     windowDays: getPositiveIntegerEnv("SIMILAR_SCAN_WINDOW_DAYS", 7, 1, 30),
+    categoryTitles: getSimilarScanCategories(),
     session: getServerMinifluxSession()
   };
+}
+
+function getSimilarScanCategories(): string[] {
+  const configuredCategories = process.env.SIMILAR_SCAN_CATEGORIES
+    ?.split(",")
+    .map((category) => category.trim())
+    .filter(Boolean);
+
+  return configuredCategories?.length
+    ? [...new Set(configuredCategories)]
+    : DEFAULT_SIMILAR_SCAN_CATEGORIES;
 }
 
 function getServerMinifluxSession(): SessionPayload | null {
@@ -778,7 +799,8 @@ function addSimilarScanStatus(
 async function runSimilarScan(
   session: SessionPayload,
   windowDays: number,
-  scanSource: "background" | "manual"
+  scanSource: "background" | "manual",
+  categoryTitles = getSimilarScanCategories()
 ): Promise<SimilarPreview> {
   if (activeSimilarScan) {
     return activeSimilarScan;
@@ -787,7 +809,7 @@ async function runSimilarScan(
   activeSimilarScan = (async () => {
     const entries = await fetchRecentEntriesForDedupe(session, windowDays);
     const preview = addSimilarScanStatus(
-      createSimilarPreview(entries.entries, { windowDays }),
+      createSimilarPreview(entries.entries, { windowDays, categoryTitles }),
       scanSource
     );
     cachedSimilarPreview = preview;
@@ -862,7 +884,7 @@ function startSimilarArticlesScheduler() {
     }
 
     scheduleNextScan();
-    void runSimilarScan(config.session, config.windowDays, "background")
+    void runSimilarScan(config.session, config.windowDays, "background", config.categoryTitles)
       .then((preview) => {
         console.log(
           `Similar article scan checked ${preview.totalCheckedEntries} entries and found ${preview.groups.length} groups.`
@@ -1260,7 +1282,10 @@ app.put("/api/similar/apply", async (request, response) => {
     const entryIds = getEntryIds(payload.entryIds);
     const entries = await fetchRecentEntriesForDedupe(session, 7);
     const freshPreview = addSimilarScanStatus(
-      createSimilarPreview(entries.entries, { windowDays: 7 }),
+      createSimilarPreview(entries.entries, {
+        windowDays: 7,
+        categoryTitles: getSimilarScanCategories()
+      }),
       "manual"
     );
     const preview = filterSimilarPreviewForEntryIds(

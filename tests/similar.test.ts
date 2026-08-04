@@ -52,7 +52,7 @@ describe("conservative similar-title matching", () => {
     )).toBeNull();
   });
 
-  it("creates manual candidates only across different categories", () => {
+  it("creates manual candidates across different categories and feeds", () => {
     const preview = createSimilarPreview([
       createEntry({
         id: 1,
@@ -76,7 +76,7 @@ describe("conservative similar-title matching", () => {
     expect(preview.selectableEntryIds).toEqual([2]);
   });
 
-  it("does not group near-identical titles from the same category", () => {
+  it("groups near-identical titles from different feeds in the same category", () => {
     const preview = createSimilarPreview([
       createEntry({ id: 1, feed_id: 10, title: "OpenAI Overhauls ChatGPT Into Superapp Ahead of Listing" }),
       createEntry({
@@ -93,7 +93,60 @@ describe("conservative similar-title matching", () => {
       })
     ]);
 
+    expect(preview.groups).toHaveLength(1);
+    expect(preview.groups[0]).toMatchObject({
+      reference: { id: 1, feedId: 10, categoryTitle: "Technology" },
+      candidates: [{ entry: { id: 2, feedId: 11, categoryTitle: "Technology" } }]
+    });
+    expect(preview.selectableEntryIds).toEqual([2]);
+  });
+
+  it("does not group similar stories from the same feed", () => {
+    const preview = createSimilarPreview([
+      createEntry({ id: 1, feed_id: 10, title: "OpenAI Overhauls ChatGPT Into Superapp Ahead of Listing" }),
+      createEntry({
+        id: 2,
+        feed_id: 10,
+        title: "OpenAI plans ChatGPT superapp overhaul ahead of listing"
+      })
+    ]);
+
     expect(preview.groups).toHaveLength(0);
+  });
+
+  it("only scans configured categories", () => {
+    const preview = createSimilarPreview([
+      createEntry({ id: 1, feed_id: 10, title: "OpenAI Overhauls ChatGPT Into Superapp Ahead of Listing" }),
+      createEntry({
+        id: 2,
+        feed_id: 11,
+        title: "OpenAI plans ChatGPT superapp overhaul ahead of listing",
+        feed: {
+          id: 11,
+          title: "Another Technology Feed",
+          feed_url: "https://example.net/feed.xml",
+          site_url: "https://example.net",
+          category: { id: 10, title: "Technology" }
+        }
+      }),
+      createEntry({
+        id: 3,
+        feed_id: 20,
+        title: "OpenAI plans ChatGPT superapp overhaul ahead of listing",
+        feed: {
+          id: 20,
+          title: "Business Feed",
+          feed_url: "https://business.example/feed.xml",
+          site_url: "https://business.example",
+          category: { id: 20, title: "Business" }
+        }
+      })
+    ], { categoryTitles: [" technology "] });
+
+    expect(preview.totalCheckedEntries).toBe(2);
+    expect(preview.categoryTitles).toEqual(["technology"]);
+    expect(preview.groups).toHaveLength(1);
+    expect(preview.groups[0].candidates.map((candidate) => candidate.entry.id)).toEqual([2]);
   });
 
   it("shows already-read similar items without making them selectable", () => {

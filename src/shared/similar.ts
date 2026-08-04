@@ -30,10 +30,12 @@ export interface SimilarPreview {
   automaticScanEnabled?: boolean;
   scanIntervalMinutes?: number;
   nextScanAt?: string | null;
+  categoryTitles?: string[];
 }
 
 interface SimilarOptions {
   windowDays?: number;
+  categoryTitles?: string[];
 }
 
 const DEFAULT_WINDOW_DAYS = 7;
@@ -53,9 +55,18 @@ export function createSimilarPreview(
   options: SimilarOptions = {}
 ): SimilarPreview {
   const windowDays = options.windowDays ?? DEFAULT_WINDOW_DAYS;
+  const categoryTitles = options.categoryTitles
+    ? [...new Set(options.categoryTitles.map((category) => category.trim()).filter(Boolean))]
+    : undefined;
+  const allowedCategories = new Set(
+    categoryTitles?.map(normaliseCategoryTitle) ?? []
+  );
   const eligibleEntries = entries
     .filter(isDedupeEligibleEntry)
     .filter((entry) => Boolean(entry.feed?.category?.title?.trim()))
+    .filter((entry) =>
+      allowedCategories.size === 0 || allowedCategories.has(normaliseCategory(entry))
+    )
     .sort(compareEntriesOldestFirst);
   const assignedCandidateIds = new Set<number>();
   const groups: SimilarGroup[] = [];
@@ -70,7 +81,7 @@ export function createSimilarPreview(
       .filter((candidate) => !assignedCandidateIds.has(candidate.id))
       .filter((candidate) => compareEntriesOldestFirst(reference, candidate) < 0)
       .filter((candidate) => !isExactMatch(reference, candidate))
-      .filter((candidate) => normaliseCategory(reference) !== normaliseCategory(candidate))
+      .filter((candidate) => reference.feed_id !== candidate.feed_id)
       .flatMap((candidate) => {
         const match = compareSimilarTitles(reference.title, candidate.title);
         return match ? [{ entry: summariseEntry(candidate), ...match }] : [];
@@ -96,6 +107,7 @@ export function createSimilarPreview(
     windowDays,
     totalCheckedEntries: eligibleEntries.length,
     groups,
+    categoryTitles,
     selectableEntryIds: groups.flatMap((group) =>
       group.candidates.filter((candidate) => candidate.entry.status === "unread").map((candidate) => candidate.entry.id)
     )
@@ -163,7 +175,11 @@ function stemToken(value: string): string {
 }
 
 function normaliseCategory(entry: MinifluxEntry): string {
-  return entry.feed?.category?.title?.trim().toLowerCase() ?? "";
+  return normaliseCategoryTitle(entry.feed?.category?.title ?? "");
+}
+
+function normaliseCategoryTitle(value: string): string {
+  return value.trim().toLocaleLowerCase("en-GB");
 }
 
 function isExactMatch(left: MinifluxEntry, right: MinifluxEntry): boolean {
