@@ -66,6 +66,7 @@ DEDUPE_WEBHOOK_ENABLED=false
 SIMILAR_ARTICLES_SCAN_ENABLED=true
 SIMILAR_SCAN_INTERVAL_MINUTES=60
 SIMILAR_SCAN_WINDOW_DAYS=7
+SIMILAR_SCAN_CATEGORIES=AI,Apple,Microsoft,Tech - Informative,Tech News
 MINIFLUX_BASE_URL=
 MINIFLUX_API_TOKEN=
 MINIFLUX_WEBHOOK_SECRET=
@@ -90,6 +91,7 @@ Environment notes:
 - `SIMILAR_ARTICLES_SCAN_ENABLED` - enables the read-only background similar-article scan. It defaults to `true` when server-side Miniflux credentials are available.
 - `SIMILAR_SCAN_INTERVAL_MINUTES` - how often the server refreshes the similar-article cache. The default is `60`.
 - `SIMILAR_SCAN_WINDOW_DAYS` - how far back the similar-title scan checks stored articles. The default is `7`.
+- `SIMILAR_SCAN_CATEGORIES` - comma-separated Miniflux category names included in similar-article scans. Matching is allowed between different feeds in the same category. The default is `AI,Apple,Microsoft,Tech - Informative,Tech News`.
 - `MINIFLUX_BASE_URL` - Miniflux server URL used by the automatic dedupe and similar-article jobs.
 - `MINIFLUX_API_TOKEN` - Miniflux API token used by the automatic dedupe and similar-article jobs. Keep this only in `.env` on the server.
 - `MINIFLUX_WEBHOOK_SECRET` - Miniflux webhook signing secret. Keep this only in `.env` on the server and set the same secret in Miniflux.
@@ -199,6 +201,7 @@ For most Docker-based deployments:
    SIMILAR_ARTICLES_SCAN_ENABLED=true
    SIMILAR_SCAN_INTERVAL_MINUTES=60
    SIMILAR_SCAN_WINDOW_DAYS=7
+   SIMILAR_SCAN_CATEGORIES=AI,Apple,Microsoft,Tech - Informative,Tech News
    MINIFLUX_BASE_URL=https://<your-miniflux-host>
    MINIFLUX_API_TOKEN=<server-side-miniflux-token>
    MINIFLUX_WEBHOOK_SECRET=<miniflux-webhook-secret>

@@ -68,8 +68,9 @@ export default function SimilarArticlesPage({
           <p className="eyebrow">Conservative title matching</p>
           <h2>Similar Articles</h2>
           <p>
-            Review closely matched headlines from different categories. Newer unread articles are
-            selected for convenience, but nothing changes until you confirm the selection.
+            Review closely matched headlines from different feeds. Stories can be grouped within the
+            same category. Newer unread articles are selected for convenience, but nothing changes
+            until you confirm the selection.
           </p>
         </div>
         <div className="panel-heading__actions">
@@ -92,10 +93,15 @@ export default function SimilarArticlesPage({
         <ScanSearch aria-hidden="true" />
         <div>
           <p>
-            Matches require strong overlap between significant title words, must cross category
-            boundaries, and reject conflicting numbers. Exact title and URL duplicates are handled on
+            Matches require strong overlap between significant title words, must come from different
+            feeds, and reject conflicting numbers. Exact title and URL duplicates are handled on
             the Duplicate Articles page.
           </p>
+          {preview?.categoryTitles?.length ? (
+            <p>
+              <strong>Scanning categories:</strong> {preview.categoryTitles.join(", ")}
+            </p>
+          ) : null}
           <div className="similar-scan-status" role="status">
             <Clock3 aria-hidden="true" />
             <span>
@@ -114,7 +120,7 @@ export default function SimilarArticlesPage({
       {message ? <div className="form-success">{message}</div> : null}
 
       {!preview && !loading ? <div className="empty-state">Run a scan to find conservative title matches from the last 7 days.</div> : null}
-      {loading && !preview ? <div className="empty-state">Comparing recent article titles across categories…</div> : null}
+      {loading && !preview ? <div className="empty-state">Comparing recent article titles across selected feeds…</div> : null}
 
       {preview ? (
         <>
@@ -147,7 +153,7 @@ export default function SimilarArticlesPage({
           </div>
 
           {preview.groups.length === 0 ? (
-            <div className="empty-state">No high-confidence similar headlines were found across categories.</div>
+            <div className="empty-state">No high-confidence similar headlines were found in the selected categories.</div>
           ) : (
             <div className="similar-groups">
               {preview.groups.map((group) => (
