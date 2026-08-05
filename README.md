@@ -103,6 +103,14 @@ Environment notes:
 - `NTFY_TOPIC` - ntfy topic used for failed-feed notifications.
 - `NTFY_ACCESS_TOKEN` - ntfy bearer token used for publishing notifications. Keep this only in `.env` on the server.
 
+### Similar Article Matching
+
+Similar Articles uses a deterministic event matcher within the categories configured by
+`SIMILAR_SCAN_CATEGORIES`. It recognises equivalent headline language such as removed, yanked, and
+pulled, requires a shared distinctive subject, and connects corroborating matches into one group.
+The oldest article becomes the reference; newer unread articles remain unchanged until manually
+confirmed. This workflow does not call an AI service.
+
 ### Exact Dedupe Matching
 
 Flux Filters only marks an article read when it has the same normalised URL or the same normalised
