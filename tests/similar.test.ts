@@ -52,6 +52,44 @@ describe("conservative similar-title matching", () => {
     )).toBeNull();
   });
 
+  it("matches the Telegram App Store event despite different headline wording", () => {
+    const titles = [
+      "Telegram Briefly Removed From App Store",
+      "Apple briefly yanked Telegram from the App Store over CSAM violations",
+      "Apple temporarily removes Telegram from the App Store over child sexual abuse material",
+      "Telegram CEO says an extortionist planted CSAM in a chat to get it pulled from the App Store",
+      "Telegram CEO Says Extortionist Manipulated Apple Into App Store Removal"
+    ];
+    const preview = createSimilarPreview(titles.map((title, index) => createEntry({
+      id: index + 1,
+      feed_id: index === 4 ? 10 : index + 10,
+      title,
+      published_at: `2026-08-04T${String(10 + index).padStart(2, "0")}:00:00Z`,
+      feed: {
+        id: index === 4 ? 10 : index + 10,
+        title: index % 2 === 0 ? "MacRumors" : "The Verge",
+        feed_url: `https://example.com/feed-${index}.xml`,
+        site_url: "https://example.com",
+        category: {
+          id: index % 2 === 0 ? 3 : 2,
+          title: index % 2 === 0 ? "Apple" : "Tech News"
+        }
+      }
+    })), { categoryTitles: ["Apple", "Tech News"] });
+
+    expect(preview.groups).toHaveLength(1);
+    expect(preview.groups[0].reference.id).toBe(1);
+    expect(preview.groups[0].candidates.map((candidate) => candidate.entry.id)).toEqual([2, 3, 4, 5]);
+    expect(preview.selectableEntryIds).toEqual([2, 3, 4, 5]);
+  });
+
+  it("does not merge different apps removed from the App Store", () => {
+    expect(compareSimilarTitles(
+      "Apple briefly removes Telegram from App Store over CSAM violations",
+      "Apple briefly removes Signal from App Store over CSAM violations"
+    )).toBeNull();
+  });
+
   it("creates manual candidates across different categories and feeds", () => {
     const preview = createSimilarPreview([
       createEntry({

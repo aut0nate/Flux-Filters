@@ -93,9 +93,9 @@ export default function SimilarArticlesPage({
         <ScanSearch aria-hidden="true" />
         <div>
           <p>
-            Matches require strong overlap between significant title words, must come from different
-            feeds, and reject conflicting numbers. Exact title and URL duplicates are handled on
-            the Duplicate Articles page.
+            Matches must share a distinctive subject and strong overlap between significant or
+            equivalent event terms. They must come from different feeds and cannot contain conflicting
+            numbers. Exact title and URL duplicates are handled on the Duplicate Articles page.
           </p>
           {preview?.categoryTitles?.length ? (
             <p>
